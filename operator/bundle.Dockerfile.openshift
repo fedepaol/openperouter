@@ -2,7 +2,10 @@ FROM quay.io/konflux-ci/yq:latest@sha256:466005c667e6e9ea19fd4738275f71a13f89382
 
 ARG OPERATOR_IMAGE=""
 
-COPY --chown=yq:yq operator/bundle/manifests /manifests/
+COPY --chown=yq:yq \
+    --exclude=operator/bundle/manifests/openperouter-operator.clusterserviceversion.yaml \
+    operator/bundle/manifests/ /manifests/
+COPY --chown=yq:yq operator/bundle/openshift/openperouter-operator.clusterserviceversion.yaml /manifests/
 COPY --chown=yq:yq operator/bundle/metadata /metadata/
 COPY --chown=yq:yq operator/bundle/overlay/ /overlay/
 COPY telco5g-konflux/scripts/bundle/konflux-bundle-overlay.sh /konflux-bundle-overlay.sh

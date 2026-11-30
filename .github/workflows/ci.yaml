@@ -78,6 +78,9 @@ jobs:
           make fmt
           make checkuncommitted
 
+      - name: Check OpenShift bundle
+        run: openshift/compare_bundle.sh
+
       - name: Helm doc generate
         uses: docker://jnorwood/helm-docs:v1.14.2
 
