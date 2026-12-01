@@ -2,38 +2,51 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-join() {
-  local IFS="$1"
-  shift
-  echo "$*"
-}
-
-echo "=== Run e2e tests ==="
+common_test_args="--nodelink-config=${SCRIPT_DIR}/nodelink.json \
+  --frrk8s-namespace=openshift-frr-k8s --openperouter-namespace=openshift-openperouter"
 
 # shellcheck source=./e2e-test-excludes.sh
 source "${SCRIPT_DIR}/e2e-test-excludes.sh"
 
-pushd "$SCRIPT_DIR"/../..
+join() {
+  local separator="$1"
+  shift
+  local IFS="$separator"
+  echo "$*"
+}
 
-SKIP="$(join '|' "${EXCLUDE_ARRAY[@]}")"
+run_tests_hwemulation() {
+  CONTAINER_RUNTIME=docker make qemu-e2etests \
+    KUBECONFIG_PATH="$KUBECONFIG" \
+    GINKGO_ARGS="--junit-report=junit_e2e.xml" \
+    TEST_ARGS="$common_test_args"
+}
 
-GROUT_TEST_ARGS=""
-GROUT_GINKGO_ARGS=""
-if [ "${OPENPEROUTER_DATAPATH:-}" == "grout" ]; then
-  GROUT_TEST_ARGS="--groutmode"
-  GROUT_GINKGO_ARGS="--label-filter='grout-support || grout-only || operator-only'"
+run_tests_kernel() {
+  local skip
+  skip="$(join '|' "${EXCLUDE_ARRAY[@]}")"
+  CONTAINER_RUNTIME=docker make e2etests \
+    KUBECONFIG_PATH="$KUBECONFIG" \
+    TEST_ARGS="$common_test_args" \
+    GINKGO_ARGS="--junit-report=junit_e2e.xml --label-filter='!systemdmode' --skip='$skip'"
+}
+
+run_tests_grout_tap() {
+  local skip
+  skip="$(join '|' "${EXCLUDE_ARRAY[@]}")"
+  CONTAINER_RUNTIME=docker make e2etests \
+    KUBECONFIG_PATH="$KUBECONFIG" \
+    TEST_ARGS="$common_test_args --groutmode" \
+    GINKGO_ARGS="--junit-report=junit_e2e.xml --label-filter='!systemdmode && (grout-support || grout-only || operator-only)' --skip='$skip'"
+}
+
+echo "=== Run e2e tests ==="
+cd "$SCRIPT_DIR/../.."
+
+if [[ "${OPENPEROUTER_DATAPATH:-kernel}" == grout-sriov-emulated ]]; then
+  run_tests_hwemulation
+elif [[ "${OPENPEROUTER_DATAPATH:-kernel}" == grout ]]; then
+  run_tests_grout_tap
+else
+  run_tests_kernel
 fi
-
-CONTAINER_RUNTIME=docker make e2etests \
-       TEST_ARGS="--nodelink-config=${SCRIPT_DIR}/nodelink.json \
-               --frrk8s-namespace=openshift-frr-k8s \
-               --openperouter-namespace=openshift-openperouter \
-               ${GROUT_TEST_ARGS}" \
-       KUBECONFIG_PATH="${KUBECONFIG}" \
-       GINKGO_ARGS="--junit-report=junit_e2e.xml \
-               --label-filter=\!'systemdmode' \
-               --skip='${SKIP}' \
-               ${GROUT_GINKGO_ARGS}"
-
-popd

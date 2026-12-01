@@ -36,7 +36,7 @@ qemu-deploy: qemu-clab qemu-load-image deploy-controller ## Full QEMU environmen
 
 .PHONY: qemu-e2etests
 qemu-e2etests: ginkgo kubectl create-export-logs ## Run QEMU e2e tests (both VMs must be running)
-	$(GINKGO) -v $(GINKGO_ARGS) --timeout=1h \
+	$(GINKGO) -v $(GINKGO_ARGS) --output-dir=$(KIND_EXPORT_LOGS) --timeout=1h \
 	  ./e2etests/hw_emulation_suite -- \
 	  --kubectl=$(KUBECTL) \
 	  --inspect-path=$(CURDIR)/tools/inspect/inspect \

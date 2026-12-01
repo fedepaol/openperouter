@@ -1,20 +1,30 @@
 #!/usr/bin/env bash
 # Add isolated libvirt networks and static node interfaces after installation.
 #
-# Required configuration (normally config_$USER.sh):
-
+# Defaults can be overridden in the dev-scripts configuration.
 POST_INSTALL_EXTRA_NETWORK_NAMES="toswitch1 toswitch2"
+# shellcheck disable=SC2034 # Read by variable name below.
 POST_INSTALL_TOSWITCH1_GATEWAY_V4="192.168.11.254/24"
+# shellcheck disable=SC2034 # Read by variable name below.
 POST_INSTALL_TOSWITCH1_GATEWAY_V6="2001:db8:11::1/64"
+# shellcheck disable=SC2034 # Read by variable name below.
 POST_INSTALL_TOSWITCH1_NODE_IPS_V4="192.168.11.100/24 192.168.11.101/24 192.168.11.102/24 192.168.11.103/24 192.168.11.104/24"
+# shellcheck disable=SC2034 # Read by variable name below.
 POST_INSTALL_TOSWITCH1_NODE_IPS_V6="2001:db8:11::100/64 2001:db8:11::101/64 2001:db8:11::102/64 2001:db8:11::103/64 2001:db8:11::104/64"
+# shellcheck disable=SC2034 # Read by variable name below.
 POST_INSTALL_TOSWITCH2_GATEWAY_V4="192.168.12.1/24"
+# shellcheck disable=SC2034 # Read by variable name below.
 POST_INSTALL_TOSWITCH2_GATEWAY_V6="2001:db8:12::1/64"
+# shellcheck disable=SC2034 # Read by variable name below.
 POST_INSTALL_TOSWITCH2_NODE_IPS_V4="192.168.12.100/24 192.168.12.101/24 192.168.12.102/24 192.168.12.103/24 192.168.12.104/24"
+# shellcheck disable=SC2034 # Read by variable name below.
 POST_INSTALL_TOSWITCH2_NODE_IPS_V6="2001:db8:12::100/64 2001:db8:12::101/64 2001:db8:12::102/64 2001:db8:12::103/64 2001:db8:12::104/64"
 
 # Node IP order: masters first, then workers. Repeat variables per network.
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+datapath="${OPENPEROUTER_DATAPATH:-kernel}"
 
 output_dir="${1:-/tmp/dev-scripts-setup-extra-networks}"
 mkdir -p "$output_dir"
@@ -28,9 +38,19 @@ fi
 # shellcheck source=/dev/null
 source "$config_file"
 
-: "${CLUSTER_NAME:?CLUSTER_NAME must be set}"
-: "${NUM_MASTERS:?NUM_MASTERS must be set}"
-: "${POST_INSTALL_EXTRA_NETWORK_NAMES:?Set POST_INSTALL_EXTRA_NETWORK_NAMES; do not set EXTRA_NETWORK_NAMES during install}"
+if [[ -z "${CLUSTER_NAME:-}" ]]; then
+  echo "Set CLUSTER_NAME in the dev-scripts config"
+  exit 2
+fi
+if [[ -z "${NUM_MASTERS:-}" ]]; then
+  echo "Set NUM_MASTERS in the dev-scripts config"
+  exit 2
+fi
+NUM_WORKERS="${NUM_WORKERS:-0}"
+if [[ -z "${POST_INSTALL_EXTRA_NETWORK_NAMES:-}" ]]; then
+  echo "Set POST_INSTALL_EXTRA_NETWORK_NAMES; do not set EXTRA_NETWORK_NAMES during install"
+  exit 2
+fi
 read -r -a extra_networks <<<"$POST_INSTALL_EXTRA_NETWORK_NAMES"
 KUBECONFIG="${KUBECONFIG:-$PWD/ocp/$CLUSTER_NAME/auth/kubeconfig}"
 export KUBECONFIG
@@ -38,13 +58,13 @@ BAREMETAL_NETWORK_NAME="${BAREMETAL_NETWORK_NAME:-${CLUSTER_NAME}bm}"
 POST_INSTALL_VM_SHUTDOWN_TIMEOUT="${POST_INSTALL_VM_SHUTDOWN_TIMEOUT:-600}"
 POST_INSTALL_VM_START_TIMEOUT="${POST_INSTALL_VM_START_TIMEOUT:-1200}"
 POST_INSTALL_CLUSTER_TIMEOUT="${POST_INSTALL_CLUSTER_TIMEOUT:-1800}"
-expected_nodes=$((NUM_MASTERS + ${NUM_WORKERS:-0}))
+expected_nodes=$((NUM_MASTERS + NUM_WORKERS))
 declare -A domains_need_restart=()
 cluster_domains=()
 for node_index in $(seq 0 $((NUM_MASTERS - 1))); do
   cluster_domains+=("${CLUSTER_NAME}_master_${node_index}")
 done
-if (( ${NUM_WORKERS:-0} > 0 )); then
+if (( NUM_WORKERS > 0 )); then
   for node_index in $(seq 0 $((NUM_WORKERS - 1))); do
     cluster_domains+=("${CLUSTER_NAME}_worker_${node_index}")
   done
@@ -60,7 +80,7 @@ prefix_name() {
 }
 
 v4_netmask() {
-  local prefix="$1" mask= value i
+  local prefix="$1" mask='' value i
   (( prefix >= 0 && prefix <= 32 )) || return 1
   value=0
   for ((i = 0; i < 4; i++)); do
@@ -80,7 +100,8 @@ network_is_active() {
 }
 
 define_network() {
-  local network="$1" gateway_v4="$2" gateway_v6="$3" xml="$output_dir/$network.xml"
+  local network="$1" gateway_v4="$2" gateway_v6="$3"
+  local xml="$output_dir/$network.xml"
   local ip prefix mask
   {
     printf '<network>\n  <name>%s</name>\n  <bridge name="%s" stp="on" delay="0"/>\n' "$network" "$network"
@@ -212,16 +233,15 @@ configure_node() {
   mac="$(sudo virsh domiflist "$domain" | awk -v iface="$iface" '$3 == iface && !found { print $5; found=1 }')"
   [[ -n "$mac" ]] || { echo "No $iface interface found on $domain after restart"; return 1; }
 
-  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "core@$node_ip" \
-    "echo 'SUBSYSTEM==\"net\", ATTR{address}==\"${mac}\", NAME=\"${iface}\"' \
-       | sudo tee /etc/udev/rules.d/70-${iface}.rules
-     sudo udevadm control --reload-rules
-     current=\$(sudo ip -br link ls | awk '/${mac}/ {print \$1}')
-     sudo ip link set dev \${current} down
-     sudo udevadm trigger --subsystem-match=net --action=add"
+  rename_guest_interface "$node_ip" "$mac" "$iface"
+  if [[ "$datapath" == grout-sriov-emulated && "$iface" == toswitch1 ]]; then
+    # One alt name is enough for the suite's accelerated-underlay selection test.
+    configure_underlay_altname "$node_ip" "$iface" "${iface}-alt"
+  fi
 
   ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "core@$node_ip" \
-    "sudo nmcli connection delete '${iface}' >/dev/null 2>&1 || true
+    "set -e
+     sudo nmcli connection delete '${iface}' >/dev/null 2>&1 || true
      sudo nmcli connection add type ethernet ifname '${iface}' con-name '${iface}' \
        ipv4.method '$([[ -n "$ip4" ]] && echo manual || echo disabled)' \
        ipv4.addresses '${ip4}' ipv4.never-default yes \
@@ -229,6 +249,124 @@ configure_node() {
        ipv6.addresses '${ip6}' ipv6.never-default yes
      sudo nmcli connection up '${iface}'
      ip -brief address show dev '${iface}'"
+}
+
+rename_guest_interface() {
+  local node_ip="$1" mac="$2" iface="$3"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "core@$node_ip" \
+    bash -s -- "$iface" "$mac" <<'GUEST'
+set -euo pipefail
+iface="$1"
+mac="$2"
+
+echo "SUBSYSTEM==\"net\", ATTR{address}==\"$mac\", NAME=\"$iface\"" |
+  sudo tee "/etc/udev/rules.d/70-$iface.rules"
+sudo udevadm control --reload-rules
+current="$(ip -o link show | awk -v mac="$mac" '$0 ~ mac && !found {sub(/:$/, "", $2); print $2; found=1}')"
+test -n "$current"
+if [[ "$current" != "$iface" ]]; then
+  sudo ip link set dev "$current" down
+  sudo udevadm trigger --settle --action=add "/sys/class/net/$current"
+fi
+ip link show dev "$iface"
+GUEST
+}
+
+configure_underlay_altname() {
+  local node_ip="$1" iface="$2" iface_alt="$3"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null "core@$node_ip" bash -s -- "$iface" "$iface_alt" <<'GUEST'
+set -euo pipefail
+iface="$1"
+iface_alt="$2"
+
+# Restore the alternative name each time the PCI device returns from VFIO.
+printf 'SUBSYSTEM=="net", ACTION=="add", NAME=="%s", RUN+="/usr/sbin/ip link property add dev $name altname %s"\n' \
+  "$iface" "$iface_alt" |
+  sudo tee "/etc/udev/rules.d/71-$iface-alt.rules"
+sudo udevadm control --reload-rules
+if ip link show dev "$iface" >/dev/null 2>&1 && ! ip link show dev "$iface_alt" >/dev/null 2>&1; then
+  sudo ip link property add dev "$iface" altname "$iface_alt"
+fi
+GUEST
+}
+
+vf_mac_prefix() {
+  local hash
+  hash="$(printf '%s' "$1" | sha256sum)"
+  printf '52:54:00:%s:%s\n' "${hash:0:2}" "${hash:2:2}"
+}
+
+configure_hw() {
+  local domain="$1" hash bridge node_ip prefix
+  hash="$(printf '%s' "$domain" | sha256sum)"
+  bridge="opvf-${hash:0:10}"
+  prefix="$(vf_mac_prefix "$domain")"
+  node_ip="$(node_ip_for_domain "$domain")"
+  [[ -n "$node_ip" ]] || { echo "No IPv4 lease for $domain on $BAREMETAL_NETWORK_NAME"; return 1; }
+
+  configure_hw_domain "$domain" "$bridge" "$prefix" "$node_ip"
+  configure_hw_guest "$node_ip" "$prefix" toleafkind1
+}
+
+configure_hw_domain() {
+  local domain="$1" bridge="$2" prefix="$3" node_ip="$4"
+
+  # Redirection is performed by the invoking user, so output_dir permissions are unaffected.
+  # shellcheck disable=SC2024
+  sudo virsh dumpxml "$domain" --inactive >"$output_dir/$domain.xml"
+  # Render libvirt XML with a virtual IOMMU and bridged NICs that emulate a PF and its VFs.
+  python3 "$SCRIPT_DIR/hw_emulation_domain.py" "$output_dir/$domain.xml" \
+    "$output_dir/$domain-hw.xml" "$bridge" "$prefix"
+  if [[ ! -d "/sys/class/net/$bridge" ]]; then
+    sudo ip link add "$bridge" type bridge vlan_filtering 1
+  fi
+  sudo ip link set "$bridge" up
+  sudo virsh define --validate "$output_dir/$domain-hw.xml"
+  domains_need_restart["$domain"]=1
+}
+
+configure_hw_guest() {
+  local node_ip="$1" prefix="$2" pf_iface="$3"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null "core@$node_ip" bash -s -- "$prefix" "$pf_iface" <<'GUEST'
+set -euo pipefail
+prefix="$1"
+pf_iface="$2"
+
+if ! grep -qw intel_iommu=on /proc/cmdline || ! grep -qw hugepages=2 /proc/cmdline; then
+  sudo rpm-ostree kargs --append-if-missing=intel_iommu=on --append-if-missing=iommu=pt \
+    --append-if-missing=default_hugepagesz=1G --append-if-missing=hugepages=2
+fi
+echo vfio-pci | sudo tee /etc/modules-load.d/vfio-pci.conf
+
+# Name the emulated PF and VFs and keep them unmanaged by NetworkManager.
+{
+  for ((slot = 0; slot <= 6; slot++)); do
+    iface="$pf_iface"
+    if (( slot > 0 )); then
+      iface+="v$((slot - 1))"
+    fi
+    printf 'SUBSYSTEM=="net", ATTR{address}=="%s:%02x", NAME="%s", ENV{NM_UNMANAGED}="1"\n' \
+      "$prefix" "$slot" "$iface"
+  done
+} | sudo tee /etc/udev/rules.d/70-openperouter-vfs.rules
+GUEST
+}
+
+verify_hw_guest() {
+  local domain="$1" node_ip
+  node_ip="$(node_ip_for_domain "$domain")"
+  [[ -n "$node_ip" ]] || { echo "No IPv4 lease for $domain on $BAREMETAL_NETWORK_NAME"; return 1; }
+
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "core@$node_ip" \
+    'set -e
+     test -d /sys/module/vfio_pci
+     test -n "$(ls -A /sys/kernel/iommu_groups)"
+     test "$(cat /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages)" -ge 2
+     for iface in toleafkind1 toleafkind1v{0..5}; do
+       ip -brief link show dev "$iface"
+     done'
 }
 
 # Define every network and add every persistent interface before restarting any VM.
@@ -249,13 +387,19 @@ for network in "${extra_networks[@]}"; do
   for node_index in $(seq 0 $((NUM_MASTERS - 1))); do
     attach_node_interface "$network" "$network_index" master "$node_index"
   done
-  if (( ${NUM_WORKERS:-0} > 0 )); then
+  if (( NUM_WORKERS > 0 )); then
     for node_index in $(seq 0 $((NUM_WORKERS - 1))); do
       attach_node_interface "$network" "$network_index" worker "$node_index"
     done
   fi
   network_index=$((network_index + 1))
 done
+
+if [[ "$datapath" == grout-sriov-emulated ]]; then
+  for domain in "${cluster_domains[@]}"; do
+    configure_hw "$domain"
+  done
+fi
 
 # Restart affected VMs as a batch, then require every VM and the cluster to recover.
 for domain in "${cluster_domains[@]}"; do
@@ -272,6 +416,12 @@ for domain in "${cluster_domains[@]}"; do
 done
 wait_for_cluster
 
+if [[ "$datapath" == grout-sriov-emulated ]]; then
+  for domain in "${cluster_domains[@]}"; do
+    verify_hw_guest "$domain"
+  done
+fi
+
 # Configure addresses only after every VM and the Kubernetes API are available.
 for network in "${extra_networks[@]}"; do
   variable_prefix="$(prefix_name "$network")"
@@ -284,7 +434,7 @@ for network in "${extra_networks[@]}"; do
     configure_node "$network" master "$node_index" "${ips_v4[$node_position]:-}" "${ips_v6[$node_position]:-}"
     node_position=$((node_position + 1))
   done
-  if (( ${NUM_WORKERS:-0} > 0 )); then
+  if (( NUM_WORKERS > 0 )); then
     for node_index in $(seq 0 $((NUM_WORKERS - 1))); do
       configure_node "$network" worker "$node_index" "${ips_v4[$node_position]:-}" "${ips_v6[$node_position]:-}"
       node_position=$((node_position + 1))
