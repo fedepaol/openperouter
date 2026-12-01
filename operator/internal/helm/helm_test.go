@@ -26,6 +26,7 @@ import (
 	operatorapi "github.com/openperouter/openperouter/operator/api/v1alpha1"
 	"github.com/openperouter/openperouter/operator/internal/envconfig"
 	helmchart "helm.sh/helm/v4/pkg/chart"
+	"helm.sh/helm/v4/pkg/chart/common"
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -36,17 +37,20 @@ import (
 // var update = flag.Bool("update", false, "update .golden files")
 
 const (
-	invalidChartPath          = "../../bindata/deployment/no-chart"
-	testChartPath             = "../../bindata/deployment/openperouter"
-	openperouterChartName     = "openperouter"
-	openperouterTestNamespace = "openperouter-test-namespace"
-	controllerDaemonSetName   = "controller"
-	routerDaemonSetName       = "router"
-	nodemarkerDeploymentName  = "nodemarker"
-	groutContainerName        = "grout"
-	groutDatapath             = "grout"
-	daemonSetKind             = "DaemonSet"
-	deploymentKind            = "Deployment"
+	invalidChartPath             = "../../bindata/deployment/no-chart"
+	testChartPath                = "../../bindata/deployment/openperouter"
+	openperouterChartName        = "openperouter"
+	openperouterTestNamespace    = "openperouter-test-namespace"
+	controllerDaemonSetName      = "controller"
+	routerDaemonSetName          = "router"
+	nodemarkerDeploymentName     = "nodemarker"
+	webhookDeploymentName        = "webhook"
+	certControllerDeploymentName = "certcontroller"
+	groutContainerName           = "grout"
+	groutDatapath                = "grout"
+	emulatedVFsEnv               = "TEST_FLAG_DO_NOT_USE_EMULATED_SRIOV_VFS"
+	daemonSetKind                = "DaemonSet"
+	deploymentKind               = "Deployment"
 )
 
 var defaultEnvConfig = envconfig.EnvConfig{
@@ -63,11 +67,13 @@ var defaultEnvConfig = envconfig.EnvConfig{
 	Namespace:      openperouterTestNamespace,
 }
 
+var testKubeVersion = &common.KubeVersion{Version: "v1.32.0", Major: "1", Minor: "32"}
+
 func TestLoadChart(t *testing.T) {
 	g := NewGomegaWithT(t)
-	_, err := NewChart(invalidChartPath, openperouterChartName, openperouterTestNamespace)
+	_, err := NewChart(invalidChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).To(HaveOccurred())
-	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(chart.chart).ToNot(BeNil())
 	chartAccessor, err := helmchart.NewAccessor(chart.chart)
@@ -77,7 +83,7 @@ func TestLoadChart(t *testing.T) {
 
 func TestParseChartWithCustomValues(t *testing.T) {
 	g := NewGomegaWithT(t)
-	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).ToNot(HaveOccurred())
 	openperouter := &operatorapi.OpenPERouter{
 		ObjectMeta: metav1.ObjectMeta{
@@ -145,7 +151,7 @@ func TestParseChartControllerHasNoCRISocket(t *testing.T) {
 	for _, isOpenshift := range []bool{false, true} {
 		t.Run(fmt.Sprintf("openshift=%t", isOpenshift), func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+			chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 			g.Expect(err).ToNot(HaveOccurred())
 			env := defaultEnvConfig
 			env.IsOpenshift = isOpenshift
@@ -188,7 +194,7 @@ func expectNoCRISocket(t *testing.T, pod v1.PodSpec) {
 
 func TestParseChartRouterHasNoMultusAnnotation(t *testing.T) {
 	g := NewGomegaWithT(t)
-	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).ToNot(HaveOccurred())
 
 	openperouter := &operatorapi.OpenPERouter{
@@ -250,7 +256,7 @@ func validateObject(testcase, name string, obj *unstructured.Unstructured) error
 
 func TestParseChartWithGroutEnabled(t *testing.T) {
 	g := NewGomegaWithT(t)
-	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).ToNot(HaveOccurred())
 
 	openperouter := &operatorapi.OpenPERouter{
@@ -324,9 +330,62 @@ func TestParseChartWithGroutEnabled(t *testing.T) {
 	g.Expect(controllerFound).To(BeTrue())
 }
 
+func TestParseChartWithGroutEmulatedVFs(t *testing.T) {
+	g := NewGomegaWithT(t)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
+	g.Expect(err).ToNot(HaveOccurred())
+
+	openperouter := &operatorapi.OpenPERouter{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "openperouter",
+			Namespace: openperouterTestNamespace,
+		},
+		Spec: operatorapi.OpenPERouterSpec{
+			LogLevel: new(operatorapi.LogLevelInfo),
+			Datapath: new(groutDatapath),
+		},
+	}
+
+	// controllerEnv renders the chart with the given env config and returns
+	// the env of the controller container, or nil if either is missing.
+	controllerEnv := func(envConfig envconfig.EnvConfig) map[string]string {
+		objs, err := chart.Objects(envConfig, openperouter)
+		g.Expect(err).ToNot(HaveOccurred())
+
+		for _, obj := range objs {
+			if obj.GetKind() != daemonSetKind || obj.GetName() != controllerDaemonSetName {
+				continue
+			}
+			controller := appsv1.DaemonSet{}
+			err = runtime.DefaultUnstructuredConverter.FromUnstructured(obj.UnstructuredContent(), &controller)
+			g.Expect(err).ToNot(HaveOccurred())
+
+			for _, c := range controller.Spec.Template.Spec.Containers {
+				if c.Name != controllerDaemonSetName {
+					continue
+				}
+				env := map[string]string{}
+				for _, e := range c.Env {
+					env[e.Name] = e.Value
+				}
+				return env
+			}
+		}
+		return nil
+	}
+
+	g.Expect(controllerEnv(defaultEnvConfig)).ToNot(HaveKey(emulatedVFsEnv))
+
+	envConfig := defaultEnvConfig
+	envConfig.GroutEmulatedVFs = true
+	env := controllerEnv(envConfig)
+	g.Expect(env).ToNot(BeNil())
+	g.Expect(env[emulatedVFsEnv]).To(Equal("true"))
+}
+
 func TestParseChartWithGroutTestModeAndTapUnderlay(t *testing.T) {
 	g := NewGomegaWithT(t)
-	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).ToNot(HaveOccurred())
 
 	openperouter := &operatorapi.OpenPERouter{
@@ -388,7 +447,7 @@ func TestParseChartWithGroutTestModeAndTapUnderlay(t *testing.T) {
 
 func TestParseChartWithGroutDisabled(t *testing.T) {
 	g := NewGomegaWithT(t)
-	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).ToNot(HaveOccurred())
 
 	openperouter := &operatorapi.OpenPERouter{
@@ -436,7 +495,7 @@ func TestParseChartWithGroutDisabled(t *testing.T) {
 
 func TestParseChartWithSchedulingPrimitives(t *testing.T) {
 	g := NewGomegaWithT(t)
-	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).ToNot(HaveOccurred())
 
 	testTolerations := []v1.Toleration{{
@@ -551,7 +610,7 @@ func TestParseChartWithSchedulingPrimitives(t *testing.T) {
 
 func TestParseChartWithBGPListenLimit(t *testing.T) {
 	g := NewGomegaWithT(t)
-	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+	chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 	g.Expect(err).ToNot(HaveOccurred())
 	limit := int32(512)
 	openperouter := &operatorapi.OpenPERouter{
@@ -607,7 +666,7 @@ func TestParseChartWithMaxReconcileBackoff(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace)
+			chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
 			g.Expect(err).To(Succeed())
 			resource := &operatorapi.OpenPERouter{
 				Spec: operatorapi.OpenPERouterSpec{ControllerMaxReconcileBackoffSeconds: tt.backoff},
@@ -638,6 +697,50 @@ func TestParseChartWithMaxReconcileBackoff(t *testing.T) {
 				return
 			}
 			g.Expect(backoffArgs).To(Equal([]string{tt.wantArg}))
+		})
+	}
+}
+
+func TestParseChartWithRouterMACPrefix(t *testing.T) {
+	tests := []struct {
+		name     string
+		prefix   *string
+		wantArgs []string
+	}{
+		{name: "unset"},
+		{name: "empty", prefix: new("")},
+		{name: "configured", prefix: new("02:00:00:00:00:00/32"),
+			wantArgs: []string{"--router-mac-prefix=02:00:00:00:00:00/32"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			chart, err := NewChart(testChartPath, openperouterChartName, openperouterTestNamespace, testKubeVersion)
+			g.Expect(err).To(Succeed())
+			resource := &operatorapi.OpenPERouter{
+				Spec: operatorapi.OpenPERouterSpec{RouterMACPrefix: tt.prefix},
+			}
+			objects, err := chart.Objects(defaultEnvConfig, resource)
+			g.Expect(err).To(Succeed())
+			var prefixArgs []string
+			controllerFound := false
+			for _, obj := range objects {
+				if obj.GetKind() != daemonSetKind || obj.GetName() != controllerDaemonSetName {
+					continue
+				}
+				controllerFound = true
+				var controller appsv1.DaemonSet
+				g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(obj.UnstructuredContent(), &controller)).To(Succeed())
+				for _, container := range controller.Spec.Template.Spec.Containers {
+					for _, arg := range container.Args {
+						if strings.HasPrefix(arg, "--router-mac-prefix=") {
+							prefixArgs = append(prefixArgs, arg)
+						}
+					}
+				}
+			}
+			g.Expect(controllerFound).To(BeTrue())
+			g.Expect(prefixArgs).To(Equal(tt.wantArgs))
 		})
 	}
 }
