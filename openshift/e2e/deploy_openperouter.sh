@@ -1,39 +1,91 @@
+#!/usr/bin/env bash
+
 set -euo pipefail
 
-echo "=== Patching OpenPerouter CSV to set GROUT_TEST_MODE, GROUT_MAX_MTU and GROUT_TAP_UNDERLAY  ==="
-echo "Needed until https://github.com/openperouter/openperouter/issues/866 is fixed"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+namespace=openshift-openperouter
 
-CSV_NAME=$(oc get csv -n openshift-openperouter -o jsonpath='{.items[0].metadata.name}')
-echo "Found CSV: $CSV_NAME"
+patch_csv() (
+  local csv_name csv_file
+  csv_name=$(oc get csv -n "$namespace" -o jsonpath='{.items[0].metadata.name}')
+  csv_file=$(mktemp)
+  trap 'rm -f "$csv_file"' EXIT
+  oc get csv "$csv_name" -n "$namespace" -o json |
+    jq '
+      ($ARGS.positional
+        | map(
+            split("=")
+            | {(.[0]): (.[1:] | join("="))}
+          )
+        | add
+      ) as $settings
+      | (.spec.install.spec.deployments[]
+         | select(.name == "operator")
+         | .spec.template.spec.containers[]
+         | select(.name == "operator")
+         | .env[]
+         | select(.name as $name | $settings | has($name))) |= (.value = $settings[.name])
+    ' --args "$@" |
+    jq '
+      # TODO: Configure the webhook datapath upstream and remove this override.
+      (.spec.install.spec.deployments[]
+         | select(.name == "webhook")
+         | .spec.template.spec.containers[]
+         | select(.name == "webhook")
+         | .args) |= (
+           (. // [])
+           | map(select(startswith("--datapath=") | not))
+           | if index("--datapath") then
+               .[index("--datapath") + 1] = "grout"
+             else
+               . + ["--datapath", "grout"]
+             end)
+    ' > "$csv_file"
+  oc replace -f "$csv_file"
+)
 
-mkdir -p /tmp/kind_logs/clusterserviceversions
-CSV_FILE=/tmp/kind_logs/clusterserviceversions/csv.yaml
-oc get csv "$CSV_NAME" -n openshift-openperouter -o yaml > "$CSV_FILE"
-cp "$CSV_FILE" /tmp/kind_logs/clusterserviceversions/original.yaml
+deployment=kernel
+if [[ "${OPENPEROUTER_DATAPATH:-kernel}" == grout-sriov-emulated ]]; then
+  deployment=hwemulation
+  patch_csv GROUT_EMULATED_VFS=true
+elif [[ "${OPENPEROUTER_DATAPATH:-kernel}" == grout ]]; then
+  deployment=grout-tap
+  patch_csv GROUT_TEST_MODE=true GROUT_TAP_UNDERLAY=true GROUT_MAX_MTU=9500
+fi
 
-sed -i '/name: GROUT_TEST_MODE/{n;s|value: "false"|value: "true"|}' "$CSV_FILE"
-sed -i '/name: GROUT_TAP_UNDERLAY/{n;s|value: "false"|value: "true"|}' "$CSV_FILE"
-sed -i '/name: GROUT_MAX_MTU/{n;s|value: "0"|value: "9500"|}' "$CSV_FILE"
+oc apply -n "$namespace" -f "$SCRIPT_DIR/deployments/$deployment.yaml"
 
-oc replace -f "$CSV_FILE"
-
-# Create OpenPERouter CR
-cat <<EOF | oc apply -f -
-apiVersion: network.openperouter.io/v1alpha1
-kind: OpenPERouter
-metadata:
-  name: openperouter
-  namespace: openshift-openperouter
-spec:
-  logLevel: debug
-  datapath: ${OPENPEROUTER_DATAPATH:-kernel}
-EOF
-
-# Wait for controller and router daemonsets to be created and rolled out
 for ds in controller router; do
   echo "Waiting for daemonset $ds to be created..."
-  oc wait --for=create daemonset/"$ds" -n openshift-openperouter --timeout=300s
-  oc rollout status daemonset/"$ds" -n openshift-openperouter --timeout=300s
+  oc wait --for=create daemonset/"$ds" -n "$namespace" --timeout=300s
+done
+
+# Wait for a setting from the updated operator before checking rollout.
+controller='{.spec.template.spec.containers[?(@.name=="controller")]'
+case "$deployment" in
+  kernel)
+    # Kernel uses the controller defaults and has no mode-specific flag to wait for.
+    ;;
+  hwemulation)
+    oc wait daemonset/controller -n "$namespace" --timeout=300s \
+      --for="jsonpath=${controller}.env[?(@.name=='TEST_FLAG_DO_NOT_USE_EMULATED_SRIOV_VFS')].value}=true"
+    ;;
+  grout-tap)
+    oc wait daemonset/controller -n "$namespace" --timeout=300s \
+      --for="jsonpath=${controller}.args[?(@=='--grout-tap-underlay')]}=--grout-tap-underlay"
+    ;;
+esac
+
+rollout_targets=(daemonset/controller daemonset/router)
+if [[ "$deployment" != kernel ]]; then
+  # Grout-only resources need the webhook's Grout validator.
+  oc wait deployment/webhook -n "$namespace" --timeout=300s \
+    --for="jsonpath={.spec.template.spec.containers[?(@.name=='webhook')].args[?(@=='grout')]}=grout"
+  rollout_targets+=(deployment/webhook)
+fi
+
+for target in "${rollout_targets[@]}"; do
+  oc rollout status "$target" -n "$namespace" --timeout=300s
 done
 
 echo "=== Deploy verification ==="

@@ -69,7 +69,7 @@ rm -f ../singlecluster/leafkind2/frr.conf
     -template generate_leaf_config/frr_template/leafkind.conf.template
 
 echo "=== Step 2: Enable Docker Engine ==="
-systemctl enable --now docker
+sudo systemctl enable --now docker
 
 echo "=== Step 3: Deploy clab topology ==="
 cd "${REPO_ROOT}"
