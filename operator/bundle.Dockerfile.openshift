@@ -9,22 +9,8 @@ COPY telco5g-konflux/scripts/bundle/konflux-bundle-overlay.sh /konflux-bundle-ov
 
 ENV CSV=/manifests/openperouter-operator.clusterserviceversion.yaml
 
-# Downstream only: add NetworkPolicy RBAC to the "operator" service account,
-# required by Conforma (olm.required_network_policy_rbac_for_operands).
-# The first step fails the build if upstream renames the service account,
-# otherwise the patch would silently match nothing.
-RUN yq -e '.spec.install.spec.permissions[] | select(.serviceAccountName == "operator")' "$CSV" > /dev/null
-RUN yq -i '(.spec.install.spec.permissions[] | select(.serviceAccountName == "operator") | .rules) \
-             += load("/overlay/networkpolicy_rbac.in.yaml")' "$CSV"
-
-# Upstream csv has `GROUT_IMAGE=quay.io/openperouter/router:main-grout` . After all the images substitutions
-# the bundle will contain a wrong value like:
-# registry.redhat.io/openshift4-dev-preview-beta/openperouter-rhel9-operator@sha256:<digest>-grout
-#
-# make the doenstream grout image equal to the operator image.
-RUN yq -e '.spec.install.spec.deployments[].spec.template.spec.containers[].env[] | select(.name == "GROUT_IMAGE")' "$CSV" > /dev/null
-RUN yq -i '(.spec.install.spec.deployments[].spec.template.spec.containers[].env[] | select(.name == "GROUT_IMAGE")).value \
-             = "quay.io/openperouter/router:main"' "$CSV"
+COPY operator/openshift/patch-csv.sh /patch-csv.sh
+RUN bash /patch-csv.sh "$CSV" /overlay/networkpolicy_rbac.in.yaml
 
 RUN if [ -n "$OPERATOR_IMAGE" ]; then \
       yq -i '(.[] | select(.key == "operator")).target = "'"$OPERATOR_IMAGE"'"' /overlay/pin_images.in.yaml && \
