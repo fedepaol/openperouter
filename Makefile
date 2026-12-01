@@ -75,6 +75,12 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	$(CONTROLLER_GEN) rbac:roleName=nodemarker-role paths="./internal/controller/nodeindex/..." output:rbac:artifacts:config=config/rbac/.gen-tmp
 	mv config/rbac/.gen-tmp/role.yaml config/rbac/nodemarker_cluster_role.yaml
 	rm -rf config/rbac/.gen-tmp
+	$(CONTROLLER_GEN) rbac:roleName=webhook-role paths="./cmd/webhook/..." output:rbac:artifacts:config=config/rbac/.gen-tmp
+	mv config/rbac/.gen-tmp/role.yaml config/rbac/webhook_cluster_role.yaml
+	rm -rf config/rbac/.gen-tmp
+	$(CONTROLLER_GEN) rbac:roleName=certcontroller-role paths="./cmd/certcontroller/..." output:rbac:artifacts:config=config/certcontroller/.gen-tmp
+	mv config/certcontroller/.gen-tmp/role.yaml config/certcontroller/cluster_role.yaml
+	rm -rf config/certcontroller/.gen-tmp
 	# The following line generates operator/config/webhook/webhook/manifests.yaml
 	$(CONTROLLER_GEN) crd webhook paths="./api/..." paths="./config/..." output:crd:none output:webhook:artifacts:config=operator/config/webhook/webhook
 	cp config/crd/bases/*.yaml charts/openperouter/charts/crds/templates
@@ -126,6 +132,8 @@ build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/controller ./cmd/hostcontroller
 	go build -o bin/hostbridge ./cmd/hostbridge
 	go build -o bin/nodemarker ./cmd/nodemarker
+	go build -o bin/webhook ./cmd/webhook
+	go build -o bin/certcontroller ./cmd/certcontroller
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
@@ -305,6 +313,8 @@ deploy-controller-cluster: kubectl kustomize ## Deploy controller to a specific 
 	KUBECONFIG=$(CLUSTER_KUBECONFIG) $(KUBECTL) -n ${NAMESPACE} delete ds controller || true
 	KUBECONFIG=$(CLUSTER_KUBECONFIG) $(KUBECTL) -n ${NAMESPACE} delete ds router || true
 	KUBECONFIG=$(CLUSTER_KUBECONFIG) $(KUBECTL) -n ${NAMESPACE} delete deployment nodemarker || true
+	KUBECONFIG=$(CLUSTER_KUBECONFIG) $(KUBECTL) -n ${NAMESPACE} delete deployment webhook --cascade=foreground || true
+	KUBECONFIG=$(CLUSTER_KUBECONFIG) $(KUBECTL) -n ${NAMESPACE} delete deployment certcontroller || true
 
 	# todo tweak loglevel
 	$(KUSTOMIZE) build config/$(KUSTOMIZE_LAYER) | KUBECONFIG=$(CLUSTER_KUBECONFIG) $(KUBECTL) apply -f -
@@ -355,7 +365,8 @@ $(KUBECTL): $(LOCALBIN)
 helm: $(HELM) ## Download helm locally if necessary. If wrong version is installed, it will be overwritten.
 $(HELM): $(LOCALBIN)
 	test -s $(LOCALBIN)/helm && $(LOCALBIN)/helm version | grep -q $(HELM_VERSION) || \
-	USE_SUDO=false HELM_INSTALL_DIR=$(LOCALBIN) DESIRED_VERSION=$(HELM_VERSION) bash <(curl -s https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3)
+	PATH="$(LOCALBIN):$$PATH" USE_SUDO=false HELM_INSTALL_DIR=$(LOCALBIN) DESIRED_VERSION=$(HELM_VERSION) \
+	bash <(curl -s https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3)
 
 .PHONY: envtest
 envtest: $(ENVTEST) ## Download envtest-setup locally if necessary.
@@ -663,8 +674,8 @@ operator-sdk: ## Download operator-sdk locally if necessary.
 bundle: manifests kustomize operator-sdk ## Generate bundle manifests and metadata, then validate generated files.
 	cd operator && $(OPERATOR_SDK) generate kustomize manifests --interactive=false -q
 	cd operator/config/pods && $(KUSTOMIZE) edit set image controller=$(IMG)
-	cd operator/config/webhook/backend && $(KUSTOMIZE) edit set image controller=$(IMG)
-	cd operator && $(KUSTOMIZE) build config/default | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS) --extra-service-accounts "controller,perouter" --package openperouter-operator
+	cd operator/config/webhook/backend && $(KUSTOMIZE) edit set image router=$(IMG)
+	cd operator && $(KUSTOMIZE) build config/default | $(OPERATOR_SDK) generate bundle $(BUNDLE_GEN_FLAGS) --extra-service-accounts "controller,nodemarker,perouter" --package openperouter-operator
 	hack/restore-csv-timestamp.sh $(CSV_FILE)
 	cd operator && $(OPERATOR_SDK) bundle validate ./bundle
 

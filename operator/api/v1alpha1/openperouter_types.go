@@ -77,11 +77,20 @@ type OpenPERouterSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	ControllerMaxReconcileBackoffSeconds *int32 `json:"controllerMaxReconcileBackoffSeconds,omitempty"`
+	// routerMACPrefix is combined with each node index to generate the router MAC
+	// shared by all L3VNI bridges on that node (for example, "02:00:00:00:00:00/32").
+	// Supported by the kernel and Grout datapaths. Empty preserves existing MAC behavior.
+	// +optional
+	RouterMACPrefix *string `json:"routerMACPrefix,omitempty"`
 	// datapath specifies the datapath to use. Allowed values are: kernel, grout. (default: kernel)
 	// +optional
 	// +default="kernel"
 	// +kubebuilder:validation:Enum=kernel;grout
 	Datapath *string `json:"datapath,omitempty"`
+	// grout contains the settings of the grout dataplane. It is only used
+	// when the datapath is grout.
+	// +optional
+	Grout *GroutConfiguration `json:"grout,omitempty"`
 	// priorityClassName is the priority class of all OpenPERouter pods
 	// (router, controller, nodemarker, hostbridge). Use system-node-critical,
 	// or system-cluster-critical where cluster policy requires it.
@@ -100,7 +109,7 @@ type ContainerResources struct {
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="!has(self.claims) || self.claims.size() == 0",message="claims are not supported"
 	Controller *corev1.ResourceRequirements `json:"controller,omitempty"`
-	// nodemarker is the nodemarker container, which serves the webhooks.
+	// nodemarker is the nodemarker container, which allocates node indexes.
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="!has(self.claims) || self.claims.size() == 0",message="claims are not supported"
 	NodeMarker *corev1.ResourceRequirements `json:"nodemarker,omitempty"`
@@ -112,6 +121,15 @@ type ContainerResources struct {
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="!has(self.claims) || self.claims.size() == 0",message="claims are not supported"
 	Reloader *corev1.ResourceRequirements `json:"reloader,omitempty"`
+}
+
+// GroutConfiguration holds the settings of the grout dataplane.
+type GroutConfiguration struct {
+	// resources overrides the resource requirements of the grout container
+	// in router pods. A container left unset keeps the chart defaults.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!has(self.claims) || self.claims.size() == 0",message="claims are not supported"
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // OpenPERouterStatus defines the observed state of OpenPERouter

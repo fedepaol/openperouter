@@ -132,36 +132,6 @@ spec:
           - patch
           - update
           - watch
-        - apiGroups:
-          - admissionregistration.k8s.io
-          resources:
-          - validatingwebhookconfigurations
-          verbs:
-          - get
-          - list
-          - watch
-        - apiGroups:
-          - admissionregistration.k8s.io
-          resourceNames:
-          - openpe-validating-webhook-configuration
-          resources:
-          - validatingwebhookconfigurations
-          verbs:
-          - update
-        - apiGroups:
-          - network.openperouter.io
-          resources:
-          - l2trunks
-          - l2vnis
-          - l3passthroughs
-          - l3vnis
-          - l3vpns
-          - rawfrrconfigs
-          - underlays
-          verbs:
-          - get
-          - list
-          - watch
         serviceAccountName: nodemarker
       - rules:
         - apiGroups:
@@ -191,6 +161,30 @@ spec:
           - patch
           - update
         serviceAccountName: operator
+      - rules:
+        - apiGroups:
+          - ""
+          resources:
+          - nodes
+          verbs:
+          - get
+          - list
+          - watch
+        - apiGroups:
+          - network.openperouter.io
+          resources:
+          - l2trunks
+          - l2vnis
+          - l3passthroughs
+          - l3vnis
+          - l3vpns
+          - rawfrrconfigs
+          - underlays
+          verbs:
+          - get
+          - list
+          - watch
+        serviceAccountName: webhook
       deployments:
       - label:
           app.kubernetes.io/component: operator
@@ -240,6 +234,8 @@ spec:
                   value: "false"
                 - name: GROUT_MAX_MTU
                   value: "0"
+                - name: GROUT_EMULATED_VFS
+                  value: "false"
                 image: quay.io/openperouter/router:main
                 imagePullPolicy: IfNotPresent
                 name: operator
@@ -261,26 +257,39 @@ spec:
           component: webhook
         name: webhook
         spec:
+          replicas: 2
           selector:
             matchLabels:
               control-plane: webhook
-          strategy: {}
+          strategy:
+            rollingUpdate:
+              maxSurge: 1
+              maxUnavailable: 0
+            type: RollingUpdate
           template:
             metadata:
               annotations:
                 kubectl.kubernetes.io/default-container: webhook
               labels:
+                app: webhook
                 component: webhook
                 control-plane: webhook
             spec:
+              affinity:
+                podAntiAffinity:
+                  preferredDuringSchedulingIgnoredDuringExecution:
+                  - podAffinityTerm:
+                      labelSelector:
+                        matchLabels:
+                          control-plane: webhook
+                      topologyKey: kubernetes.io/hostname
+                    weight: 100
               containers:
               - args:
                 - --loglevel=debug
                 - --namespace=$(NAMESPACE)
-                - --disable-cert-rotation=true
-                - --webhookmode=webhookonly
                 command:
-                - /nodemarker
+                - /webhook
                 env:
                 - name: NAMESPACE
                   valueFrom:
@@ -288,11 +297,28 @@ spec:
                       fieldPath: metadata.namespace
                 image: quay.io/openperouter/router:main
                 imagePullPolicy: IfNotPresent
+                lifecycle:
+                  preStop:
+                    exec:
+                      command:
+                      - sleep
+                      - "5"
+                livenessProbe:
+                  httpGet:
+                    path: /healthz
+                    port: webhook-server
+                    scheme: HTTPS
                 name: webhook
                 ports:
                 - containerPort: 9443
                   name: webhook-server
                   protocol: TCP
+                readinessProbe:
+                  httpGet:
+                    path: /readyz
+                    port: webhook-server
+                    scheme: HTTPS
+                  periodSeconds: 5
                 resources:
                   limits:
                     cpu: 500m
@@ -302,13 +328,26 @@ spec:
                     memory: 64Mi
                 volumeMounts:
                 - mountPath: /tmp/k8s-webhook-server/serving-certs
-                  name: cert
+                  name: webhook-cert
                   readOnly: true
-              serviceAccountName: nodemarker
+              serviceAccountName: webhook
+              terminationGracePeriodSeconds: 20
+              tolerations:
+              - effect: NoSchedule
+                key: node-role.kubernetes.io/master
+                operator: Exists
+              - effect: NoSchedule
+                key: node-role.kubernetes.io/control-plane
+                operator: Exists
               volumes:
-              - name: cert
+              - name: webhook-cert
                 secret:
                   defaultMode: 420
+                  items:
+                  - key: tls.crt
+                    path: tls.crt
+                  - key: tls.key
+                    path: tls.key
                   secretName: openpe-webhook-server-cert
       permissions:
       - rules:
@@ -338,24 +377,6 @@ spec:
           - list
           - watch
         serviceAccountName: controller
-      - rules:
-        - apiGroups:
-          - ""
-          resources:
-          - secrets
-          verbs:
-          - get
-          - list
-          - watch
-        - apiGroups:
-          - ""
-          resourceNames:
-          - openpe-webhook-server-cert
-          resources:
-          - secrets
-          verbs:
-          - update
-        serviceAccountName: nodemarker
       - rules:
         - apiGroups:
           - ""
