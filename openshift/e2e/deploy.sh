@@ -4,6 +4,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Temporary alias for validation with the existing Grout CI job.
+if [[ "${OPENPEROUTER_DATAPATH:-}" == grout ]]; then
+  export OPENPEROUTER_DATAPATH=grout-sriov-emulated
+fi
+
 uname -a
 cat /etc/*release*
 

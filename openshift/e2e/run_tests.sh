@@ -2,6 +2,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Temporary alias for validation with the existing Grout CI job.
+if [[ "${OPENPEROUTER_DATAPATH:-}" == grout ]]; then
+  export OPENPEROUTER_DATAPATH=grout-sriov-emulated
+fi
 common_test_args="--nodelink-config=${SCRIPT_DIR}/nodelink.json \
   --frrk8s-namespace=openshift-frr-k8s --openperouter-namespace=openshift-openperouter"
 
