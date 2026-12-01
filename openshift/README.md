@@ -83,3 +83,19 @@ cd /src; rpm-lockfile-prototype --debug --outfile openshift/frr/rpms.lock.yaml o
 ```
 
 3. **Commit the scope's `rpms.in.yaml` and `rpms.lock.yaml`** together.
+
+## Hardware-emulation e2e on dev-scripts
+
+Set `OPENPEROUTER_DATAPATH=grout-sriov-emulated` for both `openshift/e2e/deploy.sh` and
+`openshift/e2e/run_tests.sh`. Run deployment from the dev-scripts directory
+with the cluster installed and `KUBECONFIG` exported. The host needs
+libvirt 11.0 or newer for VLAN filtering on Linux bridge ports. The cluster
+VMs need the Q35 machine type and enough memory for two 1 GiB hugepages
+per node.
+
+Deployment restarts the VMs with an Intel virtual IOMMU, an igb and a
+virtio underlay NIC, and a separate VLAN-filtering bridge per VM. The
+bridge connects the emulated `toleafkind1` PF to six virtio VFs. VF 0 and
+1 trunk VLANs 33 and 44, VF 2 and 3 are access ports for VLAN 33, and VF 4
+and 5 are access ports for VLAN 44. The lane deploys Grout with PCI underlay
+ports and runs the same hardware-emulation suite as `make qemu-e2etests`.

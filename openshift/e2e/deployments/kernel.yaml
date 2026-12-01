@@ -1,0 +1,7 @@
+apiVersion: network.openperouter.io/v1alpha1
+kind: OpenPERouter
+metadata:
+  name: openperouter
+spec:
+  logLevel: debug
+  datapath: kernel
