@@ -5,6 +5,8 @@ metadata:
 spec:
   logLevel: debug
   datapath: grout
+  nodeSelector:
+    node-role.kubernetes.io/worker: ""
   grout:
     resources:
       requests:
