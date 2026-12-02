@@ -19,7 +19,7 @@ run_tests_hwemulation() {
   CONTAINER_RUNTIME=docker make qemu-e2etests \
     KUBECONFIG_PATH="$KUBECONFIG" \
     GINKGO_ARGS="--junit-report=junit_e2e.xml" \
-    TEST_ARGS="$common_test_args"
+    TEST_ARGS="$common_test_args --instrumented-nodes-label=node-role.kubernetes.io/worker="
 }
 
 run_tests_kernel() {
