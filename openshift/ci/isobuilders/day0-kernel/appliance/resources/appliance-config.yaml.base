@@ -1,0 +1,8 @@
+# ocpRelease set by generate_appliance.sh
+# additionalImages set by generate_appliance.sh
+# pullSecret set by generate_appliance.sh
+apiVersion: v1beta1
+kind: ApplianceConfig
+diskSizeGB: 150
+userCorePass: core
+stopLocalRegistry: false

@@ -1,0 +1,6 @@
+FROM quay.io/centos/centos:stream10-minimal
+ADD https://github.com/krallin/tini/releases/download/v0.19.0/tini /sbin/tini
+RUN chmod +x /sbin/tini
+ENTRYPOINT ["/sbin/tini", "--"]
+RUN microdnf install -y iproute dnsmasq shadow-utils && microdnf clean all
+RUN groupadd -r dnsmasq && useradd -r -g dnsmasq -s /sbin/nologin -M dnsmasq
