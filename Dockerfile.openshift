@@ -44,8 +44,10 @@ RUN groupadd --system --gid 92 frr && \
     usermod --append --groups frrvty frr
 
 # FRR is consumed from Fast Datapath (FDP) instead of a prebuilt FRR base image.
+# Clean the dnf caches within the same RUN step, otherwise they can easily grow larger than 2 GB.
 RUN dnf install -y \
-    bind-utils ethtool frr grout grout-frr iproute iputils tcpdump traceroute wget shadow-utils catatonit
+    bind-utils ethtool frr grout grout-frr iproute iputils tcpdump traceroute wget shadow-utils catatonit && \
+    dnf clean all
 
 RUN ln -s /usr/libexec/catatonit/catatonit /sbin/tini
 RUN chown -R frr:frr /etc/frr /var/run/frr
