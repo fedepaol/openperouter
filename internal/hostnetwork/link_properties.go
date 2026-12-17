@@ -4,8 +4,10 @@ package hostnetwork
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net"
 	"os"
@@ -44,11 +46,74 @@ func AssignIPToInterface(link netlink.Link, address string) error {
 	return nil
 }
 
+// gatewayLinkLocal returns the IPv6 link-local address the L2 gateway SVI uses
+// as the source for neighbor discovery. The anycast gateway MAC is identical on
+// every node, so the EUI-64 address derived from it would be the same across the
+// whole L2 domain. Instead of introducing another node identity, the interface
+// identifier is derived from the VTEP IP: ipam.TunnelEndpointIP computes it from
+// the tunnel endpoint pool and the node index, and an EVPN domain already
+// requires it to be unique per node. Hashing it also keeps IPv4 and IPv6 VTEPs
+// on the same stable derivation.
+func gatewayLinkLocal(vtepIP string) (string, error) {
+	ip, _, err := net.ParseCIDR(vtepIP)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse VTEP IP %s: %w", vtepIP, err)
+	}
+	hashed := fnv.New64a()
+	// hash.Hash.Write never returns an error.
+	_, _ = hashed.Write(ip.To16())
+	linkLocal := make(net.IP, net.IPv6len)
+	linkLocal[0], linkLocal[1] = 0xfe, 0x80
+	binary.BigEndian.PutUint64(linkLocal[8:], hashed.Sum64())
+	return fmt.Sprintf("%s/64", linkLocal), nil
+}
+
 type AddressFilter func(netlink.Addr) bool
 
 func ExcludeLinkLocal() AddressFilter {
 	return func(addr netlink.Addr) bool {
 		return !addr.IP.IsLinkLocalMulticast() && !addr.IP.IsLinkLocalUnicast()
+	}
+}
+
+// excludeAddress matches every address but the given one, so a convergence can
+// keep the desired address in place instead of deleting and re-adding it.
+func excludeAddress(desired netlink.Addr) AddressFilter {
+	return func(addr netlink.Addr) bool {
+		return !sameAddress(addr, desired)
+	}
+}
+
+// onlyAddress matches only the given address, so a convergence can remove the
+// address it installed without touching the ones the kernel owns.
+func onlyAddress(desired netlink.Addr) AddressFilter {
+	return func(addr netlink.Addr) bool {
+		return sameAddress(addr, desired)
+	}
+}
+
+// onlyLinkLocal matches the IPv6 link-local addresses the kernel derives from
+// the interface MAC.
+func onlyLinkLocal() AddressFilter {
+	return func(addr netlink.Addr) bool {
+		return addr.IP.IsLinkLocalUnicast()
+	}
+}
+
+// autoconfigured matches the addresses the kernel learned from router
+// advertisements. They are told apart from explicitly configured ones by their
+// finite lifetime.
+func autoconfigured() AddressFilter {
+	return func(addr netlink.Addr) bool {
+		return addr.Flags&unix.IFA_F_PERMANENT == 0 && !addr.IP.IsLinkLocalUnicast()
+	}
+}
+
+// permanent matches the addresses explicitly configured on the interface, as
+// opposed to the ones the kernel autoconfigured from router advertisements.
+func permanent() AddressFilter {
+	return func(addr netlink.Addr) bool {
+		return addr.Flags&unix.IFA_F_PERMANENT != 0
 	}
 }
 
@@ -64,19 +129,39 @@ func AddressesForInterface(ifaceName string, filters ...AddressFilter) ([]netlin
 
 	var addrs []netlink.Addr
 	for _, addr := range all {
-		keep := true
-		for _, f := range filters {
-			if !f(addr) {
-				keep = false
-				break
-			}
-		}
-		if keep {
+		if matchesAddressFilters(addr, filters) {
 			addrs = append(addrs, addr)
 		}
 	}
 
 	return addrs, nil
+}
+
+// removeAddresses deletes the addresses of link in family that satisfy every
+// filter. Without filters it removes every address in the family.
+func removeAddresses(link netlink.Link, family int, filters ...AddressFilter) error {
+	addresses, err := addrList(link, family)
+	if err != nil {
+		return fmt.Errorf("listing addresses on %s: %w", link.Attrs().Name, err)
+	}
+	for _, addr := range addresses {
+		if !matchesAddressFilters(addr, filters) {
+			continue
+		}
+		if err := netlink.AddrDel(link, &addr); err != nil {
+			return fmt.Errorf("removing address %s from %s: %w", addr.IPNet, link.Attrs().Name, err)
+		}
+	}
+	return nil
+}
+
+func matchesAddressFilters(addr netlink.Addr, filters []AddressFilter) bool {
+	for _, filter := range filters {
+		if !filter(addr) {
+			return false
+		}
+	}
+	return true
 }
 
 // addrList is a variable so that unit tests can replace it.
@@ -133,20 +218,7 @@ func SuppressLinkLocal(ifaceName string) error {
 	if err := setAddrGenModeNone(link); err != nil {
 		return fmt.Errorf("failed to set addr_gen_mode none on %s: %w", ifaceName, err)
 	}
-
-	addrs, err := netlink.AddrList(link, netlink.FAMILY_V6)
-	if err != nil {
-		return fmt.Errorf("failed to list addresses on %s: %w", ifaceName, err)
-	}
-	for _, addr := range addrs {
-		if !addr.IP.IsLinkLocalUnicast() {
-			continue
-		}
-		if err := netlink.AddrDel(link, &addr); err != nil {
-			return fmt.Errorf("failed to remove link-local %s from %s: %w", addr.IPNet, ifaceName, err)
-		}
-	}
-	return nil
+	return removeAddresses(link, netlink.FAMILY_V6, onlyLinkLocal())
 }
 
 // SuppressAutoconf stops the kernel from autoconfiguring IPv6 addresses from
@@ -163,19 +235,7 @@ func SuppressAutoconf(ifaceName string) error {
 		return fmt.Errorf("failed to disable router advertisements on %s: %w", ifaceName, err)
 	}
 
-	addrs, err := netlink.AddrList(link, netlink.FAMILY_V6)
-	if err != nil {
-		return fmt.Errorf("failed to list addresses on %s: %w", ifaceName, err)
-	}
-	for _, addr := range addrs {
-		if addr.Flags&unix.IFA_F_PERMANENT != 0 || addr.IP.IsLinkLocalUnicast() {
-			continue
-		}
-		if err := netlink.AddrDel(link, &addr); err != nil {
-			return fmt.Errorf("failed to remove autoconfigured address %s from %s: %w", addr.IPNet, ifaceName, err)
-		}
-	}
-	return nil
+	return removeAddresses(link, netlink.FAMILY_V6, autoconfigured())
 }
 
 // linkSetUp sets the link up only if it's not already up.
@@ -193,23 +253,9 @@ func linkSetUp(l netlink.Link) error {
 	return netlink.LinkSetUp(l)
 }
 
-// linkSetMTU sets the MTU on the link only if it differs from the desired value.
-// This avoids unnecessary RTM_NEWLINK events that can cause FRR to flush neighbor entries.
-func linkSetMTU(l netlink.Link, mtu int) error {
-	currentLink, err := netlink.LinkByIndex(l.Attrs().Index)
-	if err != nil {
-		return fmt.Errorf("linkSetMTU: failed to get link by index: %w", err)
-	}
-
-	if currentLink.Attrs().MTU == mtu {
-		return nil
-	}
-
-	return netlink.LinkSetMTU(l, mtu)
-}
-
-// linkSetMaster sets the master of a link only if it's not already set to the desired master.
-// This avoids unnecessary RTM_NEWLINK events that can cause FRR to flush neighbor entries.
+// linkSetMaster sets the master of a link only if it's not already set to the
+// desired master. This avoids unnecessary RTM_NEWLINK events that can cause FRR
+// to flush neighbor entries.
 func linkSetMaster(link, master netlink.Link) error {
 	currentLink, err := netlink.LinkByIndex(link.Attrs().Index)
 	if err != nil {
@@ -299,4 +345,24 @@ func LinkExists(name string) (bool, error) {
 		return false, fmt.Errorf("failed to find link %s: %w", name, err)
 	}
 	return true, nil
+}
+
+// ensureLinkLocalAddress converges the IPv6 link-local addresses of link to
+// address. Addresses left behind by a previous VTEP are removed, so the source
+// used for neighbor discovery stays unique across the nodes of an L2 domain.
+func ensureLinkLocalAddress(link netlink.Link, address string) error {
+	desired, err := netlink.ParseAddr(address)
+	if err != nil {
+		return fmt.Errorf("failed to parse link-local address %s: %w", address, err)
+	}
+	if err := removeAddresses(link, netlink.FAMILY_V6, onlyLinkLocal(), excludeAddress(*desired)); err != nil {
+		return fmt.Errorf("failed to converge link-local addresses on %s: %w", link.Attrs().Name, err)
+	}
+	return AssignIPToInterface(link, address)
+}
+
+func sameAddress(a, b netlink.Addr) bool {
+	aMask, _ := a.Mask.Size()
+	bMask, _ := b.Mask.Size()
+	return a.IP.Equal(b.IP) && aMask == bMask
 }
