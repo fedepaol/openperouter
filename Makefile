@@ -268,6 +268,11 @@ deploy-hostmode: export KUSTOMIZE_LAYER=hostmode
 deploy-hostmode: kind deploy-cluster setup-hostmode deploy-controller ## Deploy cluster and controller in hostmode, then setup systemd services.
 	./systemdmode/deploy.sh $(KIND_CLUSTER_NAME)
 
+.PHONY: deploy-hostmode-grout
+deploy-hostmode-grout: export GROUT_TAP_FIXTURE=true
+deploy-hostmode-grout: export ROUTER_IMAGE ?= quay.io/openperouter/router:main-grout
+deploy-hostmode-grout: deploy-hostmode
+
 .PHONY: setup-hostmode-boot
 setup-hostmode-boot: ## Setup node configuration for hostmode with static config files.
 	NODE_CONFIG_DIR=e2etests/systemd_static_suite/testdata ./systemdmode/setup_node_config.sh $(KIND_CLUSTER_NAME)
@@ -739,7 +744,7 @@ deploy-operator-with-olm: export CSV_VERSION=0.0.0
 deploy-operator-with-olm: export KIND_WITH_REGISTRY=true
 deploy-operator-with-olm: bundle kustomize kind clab-cluster load-on-kind deploy-olm build-and-push-bundle-images ## deploys the operator with OLM instead of manifests
 	sed -i 's|image:.*|image: $(CATALOG_IMG)|' operator/config/olm-install/install-resources.yaml
-	sed -i 's#openperouter-system#$(NAMESPACE)#g' operator/config/olm-install/install-resources.yaml
+	sed -i "s#openperouter-system#$(NAMESPACE)#g" operator/config/olm-install/install-resources.yaml
 	$(KUSTOMIZE) build operator/config/olm-install | kubectl apply -f -
 	VERSION=$(CSV_VERSION) NAMESPACE=$(NAMESPACE) hack/wait-for-csv.sh
 
