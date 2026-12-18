@@ -5,6 +5,8 @@ source "$(dirname "$0")/release-state.sh"
 
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
 bot=${RELEASE_NOTES_BOT:?RELEASE_NOTES_BOT is required}
+# GitHub CLI reports App authors as app/<slug> in PR lists.
+app_author="app/${bot%\[bot\]}"
 export GH_TOKEN=${GH_TOKEN:?GH_TOKEN is required}
 export GITHUB_TOKEN=$GH_TOKEN
 
@@ -22,8 +24,8 @@ fi
 if [[ ${RELEASE_NOTES_REFRESH_ONLY:-false} == true ]]; then
     open_prs=$(gh pr list --repo "$repository" --state open --base main \
         --json author,headRefName,isCrossRepository)
-    if ! jq -e --arg bot "$bot" 'any(.[];
-        .author.login == $bot and .isCrossRepository == false and (.headRefName | startswith("release-notes/"))
+    if ! jq -e --arg bot "$bot" --arg app "$app_author" 'any(.[];
+        (.author.login == $bot or .author.login == $app) and .isCrossRepository == false and (.headRefName | startswith("release-notes/"))
     )' <<< "$open_prs" >/dev/null; then
         exit 0
     fi
@@ -55,7 +57,8 @@ previous_head=${remote_ref%%$'\t'*}
 number=
 state=
 if [[ -n $pr ]]; then
-    if [[ $(jq -r '.author.login' <<< "$pr") != "$bot" ]]; then
+    author=$(jq -r '.author.login' <<< "$pr")
+    if [[ $author != "$bot" && $author != "$app_author" ]]; then
         echo "An unrelated PR is using $branch" >&2
         exit 1
     fi
