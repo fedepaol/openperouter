@@ -9,6 +9,33 @@ toc: true
 ---
 # Release process
 
+## Scheduled release-notes PRs
+
+The **Prepare release notes** workflow opens or refreshes a PR against `main`
+for the next patch version. It updates both `RELEASE_NOTES.md` and the website
+release notes. The workflow can also be dispatched manually on `main`.
+
+To configure the workflow:
+
+1. Install a repository-scoped GitHub App with Contents and Pull requests write
+   permissions. Set the `RELEASE_APP_ID` and
+   `RELEASE_APP_PRIVATE_KEY` secrets and the `RELEASE_NOTES_BOT` variable
+   (the App slug followed by `[bot]`).
+2. Require the **Release notes freshness**
+   check and require branches to be up to date before merging into `main`.
+   The release App must follow these rules. This setup uses strict branch
+   protection without a merge queue.
+3. Confirm the repository has a published stable product release, its matching
+   version tag and release-series branch, and matching release notes on
+   `main`. Dispatch the workflow to verify PR creation and checks.
+4. Set `AUTO_RELEASE_ENABLED` to `true` to enable monthly runs and automatic
+   refreshes when `main` advances while a notes PR is open.
+
+The preparation workflow leaves the notes PR open for manual review and merge. If its notes have merged but
+their version has not been published, preparation waits for that release
+before opening another patch PR. To cut a release manually, continue with
+the release process below after the notes merge.
+
 ## Preparing the branch
 
 Checkout the release branch and merge main or cherry pick the relevant commits:

@@ -1,0 +1,25 @@
+name: Release notes check
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  freshness:
+    name: Release notes freshness
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+
+      # Validate Git objects as data. Never execute code from the PR.
+      - name: Verify release notes snapshot
+        env:
+          RELEASE_NOTES_BOT: ${{ vars.RELEASE_NOTES_BOT }}
+        run: hack/release/check-release-notes.sh

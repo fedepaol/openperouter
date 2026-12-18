@@ -1,0 +1,48 @@
+name: Prepare release notes
+
+on:
+  schedule:
+    - cron: '23 8 1 * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-notes-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.AUTO_RELEASE_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Create release notes App token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Open or refresh the release notes PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_NOTES_REFRESH_ONLY: ${{ github.event_name == 'push' }}
+          RELEASE_NOTES_BOT: ${{ steps.app.outputs.app-slug }}[bot]
+        run: |
+          git config user.name "$RELEASE_NOTES_BOT"
+          git config user.email "$RELEASE_NOTES_BOT@users.noreply.github.com"
+          hack/release/prepare-release-notes.sh
