@@ -36,6 +36,32 @@ their version has not been published, preparation waits for that release
 before opening another patch PR. To cut a release manually, continue with
 the release process below after the notes merge.
 
+## Cutting a release when the notes PR merges
+
+The **Cut release** workflow uses the exact merge commit of an eligible
+release-notes PR. With `RELEASE_PUBLISH_ENABLED` unset, it verifies the
+handoff and builds local refs. Set the variable to `true` to enable release
+publication after configuring the destination and credentials.
+
+1. On a fork, set `RELEASE_IMAGE_NAMESPACE` to a dedicated Quay namespace.
+   Verify that `QUAY_USER` and `QUAY_PASSWORD` can push the router, operator
+   bundle, and operator catalog there.
+2. Set `RELEASE_DOCS_REPOSITORY` and `RELEASE_DOCS_BASE_URL` to a dedicated
+   Pages project repository and site. Initialize the docs repository with
+   a `main` branch and enable Pages from its root. The publisher replaces
+   the contents of that branch.
+3. Install the release App on the docs repository as well, or use a separate
+   App with Contents write permission and set `PUBLISH_APP_ID` and
+   `PUBLISH_APP_PRIVATE_KEY`. Ensure the source repository has a
+   `gh-pages` branch for the Helm chart index.
+4. Enable `RELEASE_PUBLISH_ENABLED`, then merge the fresh notes PR. The cut
+   pushes the release branch and tag. It waits for the matching Publish run,
+   images, chart, and public notes before creating the GitHub release.
+
+If the cut fails after pushing the tag, inspect the tagged **Publish** run.
+Rerun failed publication jobs first if needed, then rerun **Cut release**
+from the original merge event. The cutter resumes the existing version.
+
 ## Preparing the branch
 
 Checkout the release branch and merge main or cherry pick the relevant commits:
