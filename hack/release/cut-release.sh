@@ -15,7 +15,7 @@ publish_release() {
         return
     fi
     notes_url=$("$script_dir/wait-for-publication.sh" "$tag" "$tag_commit")
-    gh release create "$tag" --repo "$repository" --verify-tag --title "$tag" --notes "See the [release notes]($notes_url)."
+    GH_TOKEN=${RELEASE_FINALIZE_TOKEN:-$GH_TOKEN} gh release create "$tag" --repo "$repository" --verify-tag --title "$tag" --notes "See the [release notes]($notes_url)."
 }
 
 event=${RELEASE_EVENT_PATH:-${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH is required}}
