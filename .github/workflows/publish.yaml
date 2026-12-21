@@ -254,8 +254,8 @@ jobs:
           repo=$(basename "$GITHUB_REPOSITORY")
           owner=$(dirname "$GITHUB_REPOSITORY")
           tag="${GITHUB_REF_NAME:1}"
+          ./cr package charts/openperouter
           if ! gh release view "openperouter-chart-$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            ./cr package charts/openperouter
             ./cr upload \
                 --owner "$owner" \
                 --git-repo "$repo" \
