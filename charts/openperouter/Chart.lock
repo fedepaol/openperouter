@@ -1,6 +1,6 @@
 dependencies:
 - name: crds
   repository: ""
-  version: 0.2.0
-digest: sha256:343e4ebbedebe594b9a09694c08c93dc0b6a6a7b069b6dbc64a1326df0f7e450
-generated: "2026-07-09T18:41:27.765101651+02:00"
+  version: 0.2.1
+digest: sha256:a1a40f7ab45f7351866615e346942592cd8cfd854593405ab57d203c2ddbb0bf
+generated: "2026-12-21T19:34:04.519706815Z"

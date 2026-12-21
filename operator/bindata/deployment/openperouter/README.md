@@ -1,6 +1,6 @@
 # openperouter
 
-![Version: 0.2.0](https://img.shields.io/badge/Version-0.2.0-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v0.2.0](https://img.shields.io/badge/AppVersion-v0.2.0-informational?style=flat-square)
+![Version: 0.2.1](https://img.shields.io/badge/Version-0.2.1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: v0.2.1](https://img.shields.io/badge/AppVersion-v0.2.1-informational?style=flat-square)
 
 An open implementation of a PE router.
 
@@ -16,7 +16,7 @@ Kubernetes: `>= 1.19.0-0`
 
 | Repository | Name | Version |
 |------------|------|---------|
-|  | crds | 0.2.0 |
+|  | crds | 0.2.1 |
 
 ## Values
 
@@ -41,7 +41,7 @@ Kubernetes: `>= 1.19.0-0`
 | openperouter.frr.reloader.vtyshTimeout | string | `""` | Timeout for vtysh commands used in health checks. Increase under heavy VNI load. Defaults to 10s. |
 | openperouter.frr.resources | object | `{}` |  |
 | openperouter.grout.image.pullPolicy | string | `""` |  |
-| openperouter.grout.image.repository | string | `"quay.io/openperouter/router"` |  |
+| openperouter.grout.image.repository | string | `"quay.io/fedepaol/router"` |  |
 | openperouter.grout.image.tag | string | `"main-grout"` |  |
 | openperouter.grout.resources.limits.cpu | string | `"500m"` |  |
 | openperouter.grout.resources.limits.memory | string | `"2Gi"` |  |
@@ -49,7 +49,7 @@ Kubernetes: `>= 1.19.0-0`
 | openperouter.grout.resources.requests.memory | string | `"512Mi"` |  |
 | openperouter.hostmode | bool | `false` | If true, enables host mode deployment: deploys hostbridge DaemonSet instead of router and controller, and configures nodemarker to run in webhook-only mode |
 | openperouter.image.pullPolicy | string | `""` |  |
-| openperouter.image.repository | string | `"quay.io/openperouter/router"` |  |
+| openperouter.image.repository | string | `"quay.io/fedepaol/router"` |  |
 | openperouter.image.tag | string | `""` |  |
 | openperouter.labels | object | `{}` |  |
 | openperouter.logLevel | string | `"info"` | Controller log level. Must be one of: `debug`, `info`, `warn` or `error`. |

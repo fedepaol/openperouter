@@ -19,7 +19,7 @@ openperouter:
   # and configures nodemarker to run in webhook-only mode
   hostmode: false
   image:
-    repository: quay.io/openperouter/router
+    repository: quay.io/fedepaol/router
     tag: ""
     pullPolicy: ""
   ## ref: https://kubernetes.io/docs/tasks/manage-daemon/update-daemon-set/
@@ -94,7 +94,7 @@ openperouter:
   # Only used when datapath is set to "grout".
   grout:
     image:
-      repository: quay.io/openperouter/router
+      repository: quay.io/fedepaol/router
       tag: "main-grout"
       pullPolicy: ""
     resources:

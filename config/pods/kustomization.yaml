@@ -8,9 +8,9 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 images:
 - name: controller
-  newName: quay.io/openperouter/router
-  newTag: main
+  newName: quay.io/fedepaol/router
+  newTag: v0.2.1
 - name: router
-  newName: quay.io/openperouter/router
-  newTag: v0.2.0
+  newName: quay.io/fedepaol/router
+  newTag: v0.2.1
 namespace: openperouter-system
