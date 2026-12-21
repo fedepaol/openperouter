@@ -18,7 +18,7 @@ publish_release() {
     gh release create "$tag" --repo "$repository" --verify-tag --title "$tag" --notes "See the [release notes]($notes_url)."
 }
 
-event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH is required}
+event=${RELEASE_EVENT_PATH:-${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH is required}}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
 bot=${RELEASE_NOTES_BOT:?RELEASE_NOTES_BOT is required}
 
