@@ -12,7 +12,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  destinations:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      image_namespace: ${{ steps.config.outputs.image_namespace }}
+      docs_owner: ${{ steps.config.outputs.docs_owner }}
+      docs_name: ${{ steps.config.outputs.docs_name }}
+      docs_repository: ${{ steps.config.outputs.docs_repository }}
+      docs_base_url: ${{ steps.config.outputs.docs_base_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate publishing destinations
+        id: config
+        env:
+          RELEASE_IMAGE_NAMESPACE: ${{ vars.RELEASE_IMAGE_NAMESPACE }}
+          RELEASE_DOCS_REPOSITORY: ${{ vars.RELEASE_DOCS_REPOSITORY }}
+          RELEASE_DOCS_BASE_URL: ${{ vars.RELEASE_DOCS_BASE_URL }}
+        run: |
+          source hack/release/release-config.sh
+          configure_release_destinations "$GITHUB_REPOSITORY"
+          {
+            echo "image_namespace=$RELEASE_IMAGE_NAMESPACE"
+            echo "docs_owner=${RELEASE_DOCS_REPOSITORY%%/*}"
+            echo "docs_name=${RELEASE_DOCS_REPOSITORY#*/}"
+            echo "docs_repository=$RELEASE_DOCS_REPOSITORY"
+            echo "docs_base_url=$RELEASE_DOCS_BASE_URL"
+          } >> "$GITHUB_OUTPUT"
+
   build-kind-node-image:
+    needs: destinations
     runs-on: ubuntu-22.04
     outputs:
       kind-node-version: ${{ steps.build.outputs.kind-node-version }}
@@ -64,7 +94,7 @@ jobs:
 
   publish-images:
     runs-on: ubuntu-22.04
-    needs: [unit-tests]
+    needs: [unit-tests, destinations]
     permissions:
       contents: read
       id-token: write # needed for signing the images with GitHub OIDC Token
@@ -123,7 +153,7 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: |
-            quay.io/openperouter/router
+            ${{ needs.destinations.outputs.image_namespace }}/router
           tags: |
             type=ref,event=branch${{ matrix.tag-suffix }}
             type=semver,pattern={{raw}}${{ matrix.tag-suffix }}
@@ -155,7 +185,7 @@ jobs:
 
   publish-operator-images:
     runs-on: ubuntu-22.04
-    needs: [publish-images]
+    needs: [publish-images, destinations]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
@@ -188,13 +218,18 @@ jobs:
           password: ${{ secrets.QUAY_PASSWORD }}
 
       - name: Build and push operator images
+        env:
+          IMG_REPO: ${{ needs.destinations.outputs.image_namespace }}
+          IMG_TAG: ${{ github.ref_name }}
         run: |
-          IMG_TAG=${{ github.ref_name }} make bundle-build
-          IMG_TAG=${{ github.ref_name }} make bundle-push
-          IMG_TAG=${{ github.ref_name }} make catalog-build
-          IMG_TAG=${{ github.ref_name }} make catalog-push
+          make bundle-build
+          make bundle-push
+          make catalog-build
+          make catalog-push
 
   release-charts:
+    permissions:
+      contents: write
     needs: [publish-images]
     runs-on: ubuntu-22.04
     steps:
@@ -219,30 +254,26 @@ jobs:
           repo=$(basename "$GITHUB_REPOSITORY")
           owner=$(dirname "$GITHUB_REPOSITORY")
           tag="${GITHUB_REF_NAME:1}"
-          exists=$(curl -s -H "Accept: application/vnd.github.v3+json" https://github.com/$GITHUB_REPOSITORY/releases/tag/$repo-chart-$tag -w %{http_code} -o /dev/null)
-          if [[ $exists != "200" ]]; then
-            echo "Creating release..."
-            # package chart
-            ./cr package charts/$repo
-            # upload chart to github releases
+          if ! gh release view "openperouter-chart-$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            ./cr package charts/openperouter
             ./cr upload \
                 --owner "$owner" \
                 --git-repo "$repo" \
                 --release-name-template "{{ .Name }}-chart-{{ .Version }}" \
-                --token "${{ secrets.GITHUB_TOKEN }}"
-            # Update index and push to github pages
-            ./cr index \
-                --owner "$owner" \
-                --git-repo "$repo" \
-                --index-path index.yaml \
-                --release-name-template "{{ .Name }}-chart-{{ .Version }}" \
-                --push
-          else
-            echo "Release already exists"
+                --token "$GH_TOKEN"
           fi
+          ./cr index \
+              --owner "$owner" \
+              --git-repo "$repo" \
+              --index-path index.yaml \
+              --release-name-template "{{ .Name }}-chart-{{ .Version }}" \
+              --push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CR_TOKEN: ${{ github.token }}
 
   publish-website:
-    needs: [release-charts]
+    needs: [release-charts, destinations]
     runs-on: ubuntu-22.04
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
@@ -250,10 +281,11 @@ jobs:
         id: generate_token
         uses: actions/create-github-app-token@v3
         with:
-          app_id: ${{ secrets.PUBLISH_APP_ID }}
-          private_key: ${{ secrets.PUBLISH_APP_PRIVATE_KEY }}
-          repositories: |
-            openperouter.github.io
+          app-id: ${{ secrets.PUBLISH_APP_ID || secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.PUBLISH_APP_PRIVATE_KEY || secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ needs.destinations.outputs.docs_owner }}
+          repositories: ${{ needs.destinations.outputs.docs_name }}
+          permission-contents: write
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -270,3 +302,6 @@ jobs:
           make publish-website
         env:
           GITHUB_TOKEN: ${{ steps.generate_token.outputs.token }}
+          RELEASE_IMAGE_NAMESPACE: ${{ needs.destinations.outputs.image_namespace }}
+          RELEASE_DOCS_REPOSITORY: ${{ needs.destinations.outputs.docs_repository }}
+          RELEASE_DOCS_BASE_URL: ${{ needs.destinations.outputs.docs_base_url }}

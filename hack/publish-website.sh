@@ -2,30 +2,32 @@
 
 set -euo pipefail
 
+source "$(dirname "$0")/release/release-config.sh"
+configure_release_destinations "${GITHUB_REPOSITORY:-openperouter/openperouter}"
+
 if [ -n "$(git status --porcelain)" ]; then
     echo "[ERROR] Working directory has uncommitted changes. Please commit or stash them first."
     exit 1
 fi
 
 echo "[INFO] Building website..."
-make build-website
+HUGO_BASEURL="$RELEASE_DOCS_BASE_URL" make build-website
 
 echo "[INFO] Creating temporary directory for repository clone..."
 TEMP_DIR=$(mktemp -d)
 ORIGINAL_DIR=$(pwd)
 trap "rm -rf $TEMP_DIR" EXIT
 
-DOCS_REPO_OWNER="openperouter"
-DOCS_REPO_NAME="openperouter.github.io"
-
+DOCS_REPO_URL="https://github.com/$RELEASE_DOCS_REPOSITORY.git"
 if [ -n "${GITHUB_TOKEN:-}" ]; then
-    DOCS_REPO_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${DOCS_REPO_OWNER}/${DOCS_REPO_NAME}.git"
-else
-    DOCS_REPO_URL="https://github.com/${DOCS_REPO_OWNER}/${DOCS_REPO_NAME}.git"
+    auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+    export GIT_CONFIG_COUNT=1
+    export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+    export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
 fi
 
 echo "[INFO] Cloning repository to temporary directory..."
-git clone "$DOCS_REPO_URL" "$TEMP_DIR/repo"
+git clone --branch main --single-branch "$DOCS_REPO_URL" "$TEMP_DIR/repo"
 
 cd "$TEMP_DIR/repo"
 
@@ -36,10 +38,11 @@ if [ -n "${GITHUB_TOKEN:-}" ]; then
 fi
 
 echo "[INFO] Clearing existing content..."
-git rm -rf . 2>/dev/null || true
+git rm -rf --ignore-unmatch .
 
 echo "[INFO] Copying new website content..."
-cp -r "$ORIGINAL_DIR/website/public/"* .
+cp -a "$ORIGINAL_DIR/website/public/." .
+touch .nojekyll
 
 echo "[INFO] Adding all files to git..."
 git add .
@@ -48,7 +51,7 @@ if [ -n "$(git status --porcelain)" ]; then
     echo "[INFO] Committing website changes..."
     SOURCE_COMMIT=$(cd "$ORIGINAL_DIR" && git rev-parse --short HEAD)
     SOURCE_BRANCH=$(cd "$ORIGINAL_DIR" && git rev-parse --abbrev-ref HEAD)
-    git commit -m "Update website from $SOURCE_COMMIT on $SOURCE_BRANCH" || true
+    git commit -m "Update website from $SOURCE_COMMIT on $SOURCE_BRANCH"
     
     echo "[INFO] Pushing to remote..."
     git push origin main
@@ -58,4 +61,4 @@ else
     echo "[WARNING] No changes to publish."
 fi
 
-echo "[INFO] Website publishing complete!" 
+echo "[INFO] Website publishing complete!"

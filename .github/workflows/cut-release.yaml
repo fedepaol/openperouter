@@ -1,0 +1,97 @@
+name: Cut release
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: cut-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.event.pull_request.merged &&
+      github.event.pull_request.user.login == vars.RELEASE_NOTES_BOT &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release-notes/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RELEASE_PUBLISH: ${{ vars.RELEASE_PUBLISH_ENABLED == 'true' }}
+      RELEASE_NOTES_BOT: ${{ vars.RELEASE_NOTES_BOT }}
+      RELEASE_IMAGE_NAMESPACE: ${{ vars.RELEASE_IMAGE_NAMESPACE }}
+      RELEASE_DOCS_REPOSITORY: ${{ vars.RELEASE_DOCS_REPOSITORY }}
+      RELEASE_DOCS_BASE_URL: ${{ vars.RELEASE_DOCS_BASE_URL }}
+    steps:
+      - name: Create release token
+        if: vars.RELEASE_PUBLISH_ENABLED == 'true'
+        id: release_app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.release_app.outputs.token || github.token }}
+
+      - name: Validate publishing destinations
+        id: config
+        if: vars.RELEASE_PUBLISH_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source hack/release/release-config.sh
+          configure_release_destinations "$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/publish.yaml" --jq .state)" = active
+          echo "docs_owner=${RELEASE_DOCS_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
+          echo "docs_name=${RELEASE_DOCS_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+          echo "docs_repository=$RELEASE_DOCS_REPOSITORY" >> "$GITHUB_OUTPUT"
+
+      - name: Verify docs App installation
+        if: vars.RELEASE_PUBLISH_ENABLED == 'true'
+        id: docs_app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.PUBLISH_APP_ID || secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.PUBLISH_APP_PRIVATE_KEY || secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ steps.config.outputs.docs_owner }}
+          repositories: ${{ steps.config.outputs.docs_name }}
+          permission-contents: write
+
+      - name: Verify docs branch
+        if: vars.RELEASE_PUBLISH_ENABLED == 'true'
+        env:
+          GH_TOKEN: ${{ steps.docs_app.outputs.token }}
+          DOCS_REPOSITORY: ${{ steps.config.outputs.docs_repository }}
+        run: gh api "repos/$DOCS_REPOSITORY/branches/main" --silent
+
+      - name: Verify Quay login
+        if: vars.RELEASE_PUBLISH_ENABLED == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USER }}
+          password: ${{ secrets.QUAY_PASSWORD }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Cut release locally
+        env:
+          GH_TOKEN: ${{ steps.release_app.outputs.token || github.token }}
+          RELEASE_ACTIONS_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          hack/release/cut-release.sh
