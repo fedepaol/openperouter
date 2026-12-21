@@ -121,7 +121,17 @@ fi
 
 git checkout -B main "$merge"
 git checkout -B "$series" "refs/remotes/origin/$series"
-git merge --no-edit "$merge"
+if ! git merge --no-edit "$merge"; then
+    # cutrelease regenerates this manifest. Keep main's input so an older
+    # generated bundle version cannot block a patch cut.
+    generated_bundle=operator/bundle/manifests/openperouter-operator.clusterserviceversion.yaml
+    if [[ $(git diff --name-only --diff-filter=U) != "$generated_bundle" ]]; then
+        echo "Resolve the release branch merge conflicts before cutting $tag" >&2
+        exit 1
+    fi
+    git checkout "$merge" -- "$generated_bundle"
+    git commit --no-edit
+fi
 git checkout main
 OPENPE_VERSION=${tag#v} IMG_TAG=$tag make cutrelease
 
