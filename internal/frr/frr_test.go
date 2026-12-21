@@ -183,7 +183,7 @@ func TestExternal(t *testing.T) {
 			RouterID: "10.0.0.1",
 			Neighbors: []NeighborConfig{
 				{
-					ASN:  mustNewPeerASNFromType("external"),
+					ASN:  mustNewPeerASNFromType("External"),
 					Addr: "192.168.1.2",
 					ID:   "192.168.1.2",
 					NetworkLayerProtocols: []networklayerprotocol.NLP{
@@ -200,7 +200,7 @@ func TestExternal(t *testing.T) {
 				VNI:      100,
 				RouterID: "10.0.0.1",
 				LocalNeighbor: &NeighborConfig{
-					ASN:  mustNewPeerASNFromType("external"),
+					ASN:  mustNewPeerASNFromType("External"),
 					Addr: "192.168.1.2",
 					ID:   "192.168.1.2",
 				},
@@ -230,7 +230,7 @@ func TestInternal(t *testing.T) {
 			RouterID: "10.0.0.1",
 			Neighbors: []NeighborConfig{
 				{
-					ASN:  mustNewPeerASNFromType("internal"),
+					ASN:  mustNewPeerASNFromType("Internal"),
 					Addr: "192.168.1.2",
 					ID:   "192.168.1.2",
 					NetworkLayerProtocols: []networklayerprotocol.NLP{
@@ -452,6 +452,43 @@ func TestBGPUnnumbered(t *testing.T) {
 				},
 				ToAdvertiseIPv6: []string{
 					"2001:db8::2/64",
+				},
+			},
+		},
+	}
+	if err := ApplyConfig(context.Background(), &config, updater); err != nil {
+		t.Fatalf("Failed to apply config: %s", err)
+	}
+
+	testCheckConfigFile(t)
+}
+
+// TestBGPUnnumberedEBGPIPv6 covers an unnumbered neighbor peering with an
+// external ASN over IPv6 unicast. FRR rejects disable-connected-check for
+// neighbors configured over an interface, so the generated configuration must
+// not contain it, otherwise the whole reload fails.
+func TestBGPUnnumberedEBGPIPv6(t *testing.T) {
+	configFile := testSetup(t)
+	updater := testUpdater(configFile)
+
+	config := Config{
+		Underlay: UnderlayConfig{
+			MyASN: 64512,
+			TunnelEndpoint: &TunnelEndpoint{
+				IPv4CIDR: "100.64.0.1/32",
+			},
+			RouterID: "10.0.0.1",
+			Neighbors: []NeighborConfig{
+				{
+					ASN:       mustNewPeerASNFromNumber(64513),
+					Interface: "eth1",
+					ID:        "eth1",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{
+						{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.Unicast},
+						{AFI: networklayerprotocol.IPv6, SAFI: networklayerprotocol.Unicast},
+						{AFI: networklayerprotocol.L2VPN, SAFI: networklayerprotocol.EVPN},
+					},
+					ExtendedNexthop: true,
 				},
 			},
 		},
@@ -729,9 +766,10 @@ func TestPassthroughNoEVPN(t *testing.T) {
 		},
 		Passthrough: &PassthroughConfig{
 			LocalNeighborV4: &NeighborConfig{
-				ASN:  mustNewPeerASNFromNumber(64513),
-				Addr: "192.168.1.3",
-				ID:   "192.168.1.3",
+				ASN:         mustNewPeerASNFromNumber(64513),
+				Addr:        "192.168.1.3",
+				ID:          "192.168.1.3",
+				ConnectTime: new(int64(5)),
 			},
 			ToAdvertiseIPv4: []string{
 				"192.169.20.0/24",
@@ -765,9 +803,10 @@ func TestPassthroughExternal(t *testing.T) {
 		},
 		Passthrough: &PassthroughConfig{
 			LocalNeighborV4: &NeighborConfig{
-				ASN:  mustNewPeerASNFromType("external"),
-				Addr: "192.168.1.3",
-				ID:   "192.168.1.3",
+				ASN:         mustNewPeerASNFromType("External"),
+				Addr:        "192.168.1.3",
+				ID:          "192.168.1.3",
+				ConnectTime: new(int64(5)),
 			},
 			ToAdvertiseIPv4: []string{
 				"192.169.20.0/24",
@@ -801,9 +840,10 @@ func TestPassthroughV4(t *testing.T) {
 		},
 		Passthrough: &PassthroughConfig{
 			LocalNeighborV4: &NeighborConfig{
-				ASN:  mustNewPeerASNFromNumber(64513),
-				Addr: "192.168.1.3",
-				ID:   "192.168.1.3",
+				ASN:         mustNewPeerASNFromNumber(64513),
+				Addr:        "192.168.1.3",
+				ID:          "192.168.1.3",
+				ConnectTime: new(int64(5)),
 			},
 			ToAdvertiseIPv4: []string{
 				"192.169.20.0/24",
@@ -849,14 +889,16 @@ func TestPassthroughDual(t *testing.T) {
 		},
 		Passthrough: &PassthroughConfig{
 			LocalNeighborV4: &NeighborConfig{
-				ASN:  mustNewPeerASNFromNumber(64513),
-				Addr: "192.168.1.3",
-				ID:   "192.168.1.3",
+				ASN:         mustNewPeerASNFromNumber(64513),
+				Addr:        "192.168.1.3",
+				ID:          "192.168.1.3",
+				ConnectTime: new(int64(5)),
 			},
 			LocalNeighborV6: &NeighborConfig{
-				ASN:  mustNewPeerASNFromNumber(64513),
-				Addr: "2001:db8:20::2",
-				ID:   "2001:db8:20::2",
+				ASN:         mustNewPeerASNFromNumber(64513),
+				Addr:        "2001:db8:20::2",
+				ID:          "2001:db8:20::2",
+				ConnectTime: new(int64(5)),
 			},
 			ToAdvertiseIPv4: []string{
 				"192.169.20.0/24",
@@ -1067,6 +1109,7 @@ func TestSegmentRouting(t *testing.T) {
 					Behavior: "usid",
 					Format:   "usid-f3216",
 				},
+				EncapBehavior: HEncaps,
 			},
 		},
 		VPNs: []L3VPNConfig{
@@ -1169,6 +1212,7 @@ func TestSegmentRoutingWithL2VNI(t *testing.T) {
 					Behavior: "usid",
 					Format:   "usid-f3216",
 				},
+				EncapBehavior: HEncapsRed,
 			},
 		},
 		VPNs: []L3VPNConfig{
@@ -1339,6 +1383,214 @@ func TestGracefulRestartCustomTimers(t *testing.T) {
 	testCheckConfigFile(t)
 }
 
+func TestRouteReflector(t *testing.T) {
+	configFile := testSetup(t)
+	updater := testUpdater(configFile)
+
+	evpn := networklayerprotocol.NLP{AFI: networklayerprotocol.L2VPN, SAFI: networklayerprotocol.EVPN}
+	ipv4 := networklayerprotocol.NLP{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.Unicast}
+	evpnWithRRClient := networklayerprotocol.NLP{AFI: evpn.AFI, SAFI: evpn.SAFI,
+		Properties: networklayerprotocol.NLPProperties{RouteReflectorClient: true}}
+
+	config := Config{
+		Underlay: UnderlayConfig{
+			MyASN: 64514,
+			TunnelEndpoint: &TunnelEndpoint{
+				IPv4CIDR: "100.65.0.0/32",
+			},
+			RouterID: "10.0.0.1",
+			RouteReflector: &RouteReflector{
+				ClusterID: "192.0.2.1",
+			},
+			Neighbors: []NeighborConfig{
+				{
+					ASN:                   mustNewPeerASNFromNumber(64512),
+					Addr:                  "192.168.10.2",
+					ID:                    "192.168.10.2",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{ipv4, evpn},
+				},
+				{
+					ASN:                   mustNewPeerASNFromType("Internal"),
+					ListenRange:           "192.168.10.0/24",
+					ID:                    "192.168.10.0/24",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{evpnWithRRClient},
+				},
+				{
+					ASN:                   mustNewPeerASNFromType("Internal"),
+					ListenRange:           "fd00:10::/64",
+					ID:                    "fd00:10::/64",
+					ExtendedNexthop:       true,
+					NetworkLayerProtocols: []networklayerprotocol.NLP{evpnWithRRClient},
+				},
+				{
+					ASN:                   mustNewPeerASNFromType("Internal"),
+					Addr:                  "192.168.10.4",
+					ID:                    "192.168.10.4",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{ipv4, evpn},
+				},
+			},
+		},
+	}
+	if err := ApplyConfig(context.Background(), &config, updater); err != nil {
+		t.Fatalf("Failed to apply config: %s", err)
+	}
+
+	testCheckConfigFile(t)
+}
+
+func TestRouteReflectorOnly(t *testing.T) {
+	configFile := testSetup(t)
+	updater := testUpdater(configFile)
+
+	evpn := networklayerprotocol.NLP{AFI: networklayerprotocol.L2VPN, SAFI: networklayerprotocol.EVPN}
+	evpnWithRRClient := networklayerprotocol.NLP{AFI: evpn.AFI, SAFI: evpn.SAFI,
+		Properties: networklayerprotocol.NLPProperties{RouteReflectorClient: true}}
+
+	config := Config{
+		Underlay: UnderlayConfig{
+			MyASN:    64514,
+			RouterID: "10.0.0.1",
+			RouteReflector: &RouteReflector{
+				ClusterID: "192.0.2.1",
+			},
+			Neighbors: []NeighborConfig{
+				{
+					ASN:                   mustNewPeerASNFromType("Internal"),
+					ListenRange:           "192.168.11.0/24",
+					ID:                    "192.168.11.0/24",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{evpnWithRRClient},
+				},
+				{
+					ASN:                   mustNewPeerASNFromType("Internal"),
+					Addr:                  "192.168.10.4",
+					ID:                    "192.168.10.4",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{evpn},
+				},
+			},
+		},
+	}
+	if err := ApplyConfig(context.Background(), &config, updater); err != nil {
+		t.Fatalf("Failed to apply config: %s", err)
+	}
+
+	testCheckConfigFile(t)
+}
+
+func TestRouteReflectorL3VPN(t *testing.T) {
+	configFile := testSetup(t)
+	updater := testUpdater(configFile)
+
+	ipv4vpnWithRRClient := networklayerprotocol.NLP{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.VPN,
+		Properties: networklayerprotocol.NLPProperties{RouteReflectorClient: true}}
+	ipv6vpnWithRRClient := networklayerprotocol.NLP{AFI: networklayerprotocol.IPv6, SAFI: networklayerprotocol.VPN,
+		Properties: networklayerprotocol.NLPProperties{RouteReflectorClient: true}}
+
+	config := Config{
+		Underlay: UnderlayConfig{
+			MyASN:    64514,
+			RouterID: "10.0.0.1",
+			RouteReflector: &RouteReflector{
+				ClusterID: "192.0.2.1",
+			},
+			Neighbors: []NeighborConfig{
+				{
+					ASN:                   mustNewPeerASNFromType("Internal"),
+					Addr:                  "fc00::2:172:31:1:12",
+					ID:                    "fc00::2:172:31:1:12",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{ipv4vpnWithRRClient, ipv6vpnWithRRClient},
+					ExtendedNexthop:       true,
+					UpdateSource:          "fc00::2:172:31:1:32",
+				},
+			},
+			SegmentRouting: &UnderlaySegmentRouting{
+				SourceAddress: "fc00::2:172:31:1:32",
+				Locator: SRV6Locator{
+					Name:     locatorName,
+					Prefix:   "fd00:0:32::/48",
+					BlockLen: 32,
+					NodeLen:  16,
+					Behavior: "usid",
+					Format:   "usid-f3216",
+				},
+				EncapBehavior: HEncaps,
+			},
+		},
+	}
+	if err := ApplyConfig(context.Background(), &config, updater); err != nil {
+		t.Fatalf("Failed to apply config: %s", err)
+	}
+
+	testCheckConfigFile(t)
+}
+
+func TestListenRangeEBGP(t *testing.T) {
+	configFile := testSetup(t)
+	updater := testUpdater(configFile)
+
+	evpn := networklayerprotocol.NLP{AFI: networklayerprotocol.L2VPN, SAFI: networklayerprotocol.EVPN}
+	ipv4 := networklayerprotocol.NLP{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.Unicast}
+
+	config := Config{
+		Underlay: UnderlayConfig{
+			MyASN: 64514,
+			TunnelEndpoint: &TunnelEndpoint{
+				IPv4CIDR: "100.65.0.0/32",
+			},
+			RouterID: "10.0.0.1",
+			Neighbors: []NeighborConfig{
+				{
+					ASN:                   mustNewPeerASNFromNumber(64512),
+					ListenRange:           "192.168.11.0/24",
+					ID:                    "192.168.11.0/24",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{ipv4, evpn},
+				},
+				{
+					ASN:                   mustNewPeerASNFromNumber(64513),
+					ListenRange:           "192.168.12.0/24",
+					ID:                    "192.168.12.0/24",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{ipv4, evpn},
+				},
+			},
+		},
+	}
+	if err := ApplyConfig(context.Background(), &config, updater); err != nil {
+		t.Fatalf("Failed to apply config: %s", err)
+	}
+
+	testCheckConfigFile(t)
+}
+
+func TestListenRangeCustomLimit(t *testing.T) {
+	configFile := testSetup(t)
+	updater := testUpdater(configFile)
+
+	ipv4 := networklayerprotocol.NLP{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.Unicast}
+
+	config := Config{
+		Underlay: UnderlayConfig{
+			MyASN: 64514,
+			TunnelEndpoint: &TunnelEndpoint{
+				IPv4CIDR: "100.65.0.0/32",
+			},
+			RouterID:    "10.0.0.1",
+			ListenLimit: 512,
+			Neighbors: []NeighborConfig{
+				{
+					ASN:                   mustNewPeerASNFromNumber(64512),
+					ListenRange:           "192.168.11.0/24",
+					ID:                    "192.168.11.0/24",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{ipv4},
+				},
+			},
+		},
+	}
+	if err := ApplyConfig(context.Background(), &config, updater); err != nil {
+		t.Fatalf("Failed to apply config: %s", err)
+	}
+
+	testCheckConfigFile(t)
+}
+
 func testUpdater(configFile string) func(context.Context, string) error {
 	return func(_ context.Context, config string) error {
 		err := os.WriteFile(configFile, []byte(config), 0600)
@@ -1366,4 +1618,74 @@ func mustNewPeerASNFromType(t string) PeerASN {
 		panic(err)
 	}
 	return asn
+}
+
+func TestBFDProfilePassiveMode(t *testing.T) {
+	configFile := testSetup(t)
+	updater := testUpdater(configFile)
+
+	config := Config{
+		Underlay: UnderlayConfig{
+			MyASN: 64512,
+			TunnelEndpoint: &TunnelEndpoint{
+				IPv4CIDR: "100.64.0.1/32",
+			},
+			RouterID: "10.0.0.1",
+			Neighbors: []NeighborConfig{
+				{
+					ASN:  mustNewPeerASNFromNumber(64513),
+					Addr: "192.168.1.2",
+					ID:   "192.168.1.2",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{
+						{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.Unicast},
+					},
+					BFDEnabled: true,
+					BFDProfile: "passive",
+				},
+			},
+		},
+		BFDProfiles: []BFDProfile{
+			{
+				Name:        "passive",
+				PassiveMode: true,
+			},
+		},
+	}
+	if err := ApplyConfig(context.Background(), &config, updater); err != nil {
+		t.Fatalf("Failed to apply config: %s", err)
+	}
+
+	testCheckConfigFile(t)
+}
+
+func TestEBGPMultiHopWithTTL(t *testing.T) {
+	configFile := testSetup(t)
+	updater := testUpdater(configFile)
+
+	config := Config{
+		Underlay: UnderlayConfig{
+			MyASN: 64512,
+			TunnelEndpoint: &TunnelEndpoint{
+				IPv4CIDR: "100.64.0.1/32",
+			},
+			RouterID: "10.0.0.1",
+			Neighbors: []NeighborConfig{
+				{
+					ASN:  mustNewPeerASNFromNumber(64513),
+					Addr: "192.168.1.2",
+					ID:   "192.168.1.2",
+					NetworkLayerProtocols: []networklayerprotocol.NLP{
+						{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.Unicast},
+					},
+					EBGPMultiHop:    true,
+					EBGPMultiHopTTL: new(int32(5)),
+				},
+			},
+		},
+	}
+	if err := ApplyConfig(context.Background(), &config, updater); err != nil {
+		t.Fatalf("Failed to apply config: %s", err)
+	}
+
+	testCheckConfigFile(t)
 }

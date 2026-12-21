@@ -32,6 +32,11 @@ const (
 	HostBBlueIPv6    = "2001:db8:169:21::2"
 	HostSRV6RedIPv6  = "2001:db8:170:20::2"
 	HostSRV6BlueIPv6 = "2001:db8:170:21::2"
+
+	HEncaps    SRv6EncapBehavior = "H_Encaps"
+	HEncapsRed SRv6EncapBehavior = "H_Encaps_Red"
+
+	EnableBFD = true
 )
 
 var (
@@ -48,22 +53,26 @@ var (
 	LeafSRV6Config = Leaf{
 		RouterID:     "100.65.0.1",
 		UpdateSource: "2001:db8:1234::1",
-		SRV6Prefix:   "fd00:0:10::/48",
 		ISISNet:      "49.0001.0000.0000.0001.00",
-		SRv6:         true,
-		Container:    LeafSRV6Container,
+		SRv6: &SRv6Config{
+			Prefix:        "fd00:0:10::/48",
+			EncapBehavior: HEncapsRed,
+		},
+		Container: LeafSRV6Container,
 	}
 	LeafKind1Config = LeafKind{
 		ASN:               64512,
 		SpinePeerAddress:  "192.168.1.4",
 		Container:         KindLeaf1Container,
 		ToSwitchInterface: "toswitch1",
+		ISISNet:           "49.0001.0000.0000.0004.00",
 	}
 	LeafKind2Config = LeafKind{
 		ASN:               64513,
 		SpinePeerAddress:  "192.168.1.6",
 		Container:         KindLeaf2Container,
 		ToSwitchInterface: "toswitch2",
+		ISISNet:           "49.0001.0000.0000.0005.00",
 	}
 
 	EmptyLeafConfig = LeafConfiguration{
@@ -97,6 +106,7 @@ type LeafKindConfiguration struct {
 	ASN                   int
 	SpinePeerAddress      string
 	ToSwitchInterface     string
+	ISISNet               string
 	EnableBFD             bool
 	RedistributeConnected bool
 	Neighbors             []Neighbor
@@ -104,6 +114,7 @@ type LeafKindConfiguration struct {
 	PERouterASN           uint32
 	PeerIPFamily          ipfamily.Family
 	BGPAddressFamilies    []networklayerprotocol.NLP
+	Password              string
 }
 
 // Neighbor represents a BGP neighbor with its ID (IP address or interface)
@@ -111,6 +122,7 @@ type LeafKindConfiguration struct {
 type Neighbor struct {
 	ID          string
 	IsInterface bool
+	Password    string
 }
 
 type RouteTargets struct {
@@ -130,16 +142,23 @@ type Leaf struct {
 	SpineAddress string
 	RouterID     string
 	UpdateSource string
-	SRV6Prefix   string
 	ISISNet      string
-	SRv6         bool
+	SRv6         *SRv6Config
 	frr.Container
 }
+
+type SRv6Config struct {
+	Prefix        string
+	EncapBehavior SRv6EncapBehavior
+}
+
+type SRv6EncapBehavior string
 
 type LeafKind struct {
 	ASN               int
 	SpinePeerAddress  string
 	ToSwitchInterface string
+	ISISNet           string
 	frr.Container
 }
 
@@ -201,8 +220,6 @@ func LeafKindConfigToFRR(config LeafKindConfiguration) (string, error) {
 	return result.String(), nil
 }
 
-const EnableBFD = true
-
 // UpdateConfig updates the leafkind configuration file with the given configuration.
 // It takes nodes and automatically builds the neighbors list from their IPs.
 // The behavior can be modified via options.
@@ -230,6 +247,9 @@ func (l LeafKind) UpdateConfig(nodes []corev1.Node, config LeafKindConfiguration
 	if config.ToSwitchInterface == "" {
 		config.ToSwitchInterface = l.ToSwitchInterface
 	}
+	if config.ISISNet == "" {
+		config.ISISNet = l.ISISNet
+	}
 
 	neighbors := []Neighbor{}
 	for _, node := range nodes {
@@ -237,6 +257,7 @@ func (l LeafKind) UpdateConfig(nodes []corev1.Node, config LeafKindConfiguration
 		if err != nil {
 			return err
 		}
+		neighbor.Password = config.Password
 		neighbors = append(neighbors, neighbor)
 	}
 	config.Neighbors = neighbors
@@ -249,10 +270,46 @@ func (l LeafKind) UpdateConfig(nodes []corev1.Node, config LeafKindConfiguration
 	return l.ReloadConfig(configString)
 }
 
+// Configure renders and reloads the leafkind configuration with the neighbors
+// set explicitly in config instead of deriving them from the node addresses,
+// defaulting the unset fields.
+func (l LeafKind) Configure(config LeafKindConfiguration) error {
+	if len(config.BGPAddressFamilies) == 0 {
+		config.BGPAddressFamilies = []networklayerprotocol.NLP{
+			{
+				AFI:  networklayerprotocol.IPv4,
+				SAFI: networklayerprotocol.Unicast,
+			},
+		}
+	}
+	if config.PERouterASN == 0 {
+		config.PERouterASN = 64514
+	}
+	if config.ASN == 0 {
+		config.ASN = l.ASN
+	}
+	if config.SpinePeerAddress == "" {
+		config.SpinePeerAddress = l.SpinePeerAddress
+	}
+	if config.ToSwitchInterface == "" {
+		config.ToSwitchInterface = l.ToSwitchInterface
+	}
+	if config.ISISNet == "" {
+		config.ISISNet = l.ISISNet
+	}
+
+	configString, err := LeafKindConfigToFRR(config)
+	if err != nil {
+		return err
+	}
+
+	return l.ReloadConfig(configString)
+}
+
 func (l Leaf) Configure(leafConfig LeafConfiguration) error {
 	leafConfig.Leaf = l
 
-	if l.SRv6 {
+	if l.SRv6 != nil {
 		leafConfig.TemplateName = "leaf.srv6.tmpl"
 	}
 

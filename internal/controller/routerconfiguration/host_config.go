@@ -31,12 +31,12 @@ type KernelDatapathConfigurator struct {
 }
 
 func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config interfacesConfiguration) error { // nolint:gocognit
-	hasAlreadyUnderlay, err := hostnetwork.HasUnderlayInterface(config.targetNamespace)
+	currentUnderlayIfaces, err := hostnetwork.UnderlayInterfaces(config.targetNamespace)
 	if err != nil {
 		return fmt.Errorf("failed to check if target namespace %s has underlay: %w", config.targetNamespace, err)
 	}
-	if hasAlreadyUnderlay && len(config.Underlays) == 0 {
-		restoreUnderlay(ctx, config.targetNamespace)
+	if len(currentUnderlayIfaces) > 0 && len(config.Underlays) == 0 {
+		restoreUnderlay(ctx, config.targetNamespace, currentUnderlayIfaces)
 		return nil
 	}
 
@@ -62,7 +62,22 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 		return err
 	}
 
+	removeAllVNIs, err := areAllUnderlayInterfacesToBeRemoved(ctx, config, hostConfig)
+	if err != nil {
+		return err
+	}
+	if removeAllVNIs {
+		// VXLAN tunnels are bound to the current underlay interfaces. If all underlay interfaces are being
+		// replaced, tear down the VNIs first so they don't reference stale interfaces; they'll be recreated
+		// on top of the new underlay.
+		if err := hostnetwork.RemoveAllVNIs(config.targetNamespace); err != nil {
+			slog.Warn("failed to remove vnis during underlay change", "err", err)
+		}
+		bridgerefresh.StopAllVNIs()
+	}
+
 	slog.InfoContext(ctx, "setting up underlay")
+
 	if err := hostnetwork.SetupUnderlay(ctx, hostConfig.Underlay); err != nil {
 		return fmt.Errorf("failed to setup underlay: %w", err)
 	}
@@ -183,28 +198,30 @@ func (k *KernelDatapathConfigurator) Configure(ctx context.Context, config inter
 	return errors.Join(resourceErrors...)
 }
 
-func restoreUnderlay(ctx context.Context, targetNamespace string) {
+func restoreUnderlay(
+	ctx context.Context,
+	targetNamespace string,
+	currentUnderlayIfaces []hostnetwork.UnderlayInterface,
+) {
 	slog.InfoContext(ctx, "underlay removed, cleaning up VNIs and underlay interfaces")
+
 	if err := hostnetwork.RemoveAllVNIs(targetNamespace); err != nil {
 		slog.Warn("failed to remove vnis after underlay removal", "err", err)
 	}
+
 	if err := hostnetwork.RemoveAllL3VPNs(targetNamespace); err != nil {
 		slog.Warn("failed to remove l3vpns after underlay removal", "err", err)
 	}
+
 	if err := hostnetwork.RemoveAllVRFs(targetNamespace); err != nil {
 		slog.Warn("failed to remove vrfs after underlay removal", "err", err)
 	}
+
 	bridgerefresh.StopAllVNIs()
-	if err := hostnetwork.RestoreUnderlay(ctx, targetNamespace); err != nil {
+	if err := hostnetwork.RestoreUnderlay(ctx, targetNamespace,
+		currentUnderlayIfaces); err != nil {
 		slog.Warn("failed to remove underlay interfaces after underlay removal", "err", err)
 	}
-}
-
-// nonRecoverableHostError tells whether the router pod
-// should be restarted instead of being reconfigured.
-func nonRecoverableHostError(e error) bool {
-	underlayExistsError := hostnetwork.UnderlayExistsError("")
-	return errors.As(e, &underlayExistsError)
 }
 
 func ensureSysctlsForConfig(ctx context.Context, config interfacesConfiguration) error {
@@ -234,4 +251,28 @@ func ensureSysctlsForConfig(ctx context.Context, config interfacesConfiguration)
 
 func isSRV6(underlay v1alpha1.Underlay) bool {
 	return underlay.Spec.SRV6 != nil
+}
+
+// areAllUnderlayInterfacesToBeRemoved tells whether every underlay interface
+// currently in the namespace is being replaced, considering both the host
+// network devices and the CNI-provisioned interfaces.
+func areAllUnderlayInterfacesToBeRemoved(
+	ctx context.Context,
+	config interfacesConfiguration,
+	hostConfig conversion.HostConfigData,
+) (bool, error) {
+	existing, err := hostnetwork.UnderlayInterfaces(config.targetNamespace)
+	if err != nil {
+		return false, fmt.Errorf("failed to list existing underlay interfaces: %w", err)
+	}
+
+	toRemove := hostnetwork.UnderlayInterfacesToRemove(existing, hostConfig.Underlay.UnderlayInterfaces)
+	allRemoved := len(toRemove) > 0 && len(toRemove) == len(existing)
+	if allRemoved {
+		slog.InfoContext(ctx, "all underlay interfaces removed, cleaning up VNIs before interface swap",
+			"removed", toRemove,
+			"requested", hostConfig.Underlay.UnderlayInterfaces,
+		)
+	}
+	return allRemoved, nil
 }

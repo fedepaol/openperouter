@@ -25,7 +25,7 @@ import (
 	clientset "k8s.io/client-go/kubernetes"
 )
 
-var _ = Describe("Router Host configuration", Ordered, func() {
+var _ = Describe("Router Host configuration", Ordered, GroutSupport, func() {
 	var cs clientset.Interface
 	frrk8sPods := []*corev1.Pod{}
 	nodes := []corev1.Node{}
@@ -150,7 +150,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 		})
 	})
 
-	Context("with a l3 vni without HostASN and with HostType external", func() {
+	Context("with a l3 vni without HostASN and with HostType external", GroutSupport, func() {
 		vni := v1alpha1.L3VNI{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "red",
@@ -160,7 +160,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 				VRF: "red",
 				HostSession: &v1alpha1.HostSession{
 					ASN:      64514,
-					HostType: new("external"),
+					HostType: new("External"),
 					LocalCIDR: v1alpha1.LocalCIDRConfig{
 						IPv4: new("192.169.10.0/24"),
 					},
@@ -199,7 +199,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 		})
 	})
 
-	Context("with a l3 vni without HostASN and with HostType internal", func() {
+	Context("with a l3 vni without HostASN and with HostType internal", GroutSupport, func() {
 		vni := v1alpha1.L3VNI{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "red",
@@ -209,7 +209,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 				VRF: "red",
 				HostSession: &v1alpha1.HostSession{
 					ASN:      64514,
-					HostType: new("internal"),
+					HostType: new("Internal"),
 					LocalCIDR: v1alpha1.LocalCIDRConfig{
 						IPv4: new("192.169.10.0/24"),
 					},
@@ -248,7 +248,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 		})
 	})
 
-	Context("with a l3 vni with HostASN the same as FRR ASN (iBGP)", func() {
+	Context("with a l3 vni with HostASN the same as FRR ASN (iBGP)", GroutSupport, func() {
 		vni := v1alpha1.L3VNI{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "red",
@@ -258,7 +258,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 				VRF: "red",
 				HostSession: &v1alpha1.HostSession{
 					ASN:      64514,
-					HostType: new("internal"),
+					HostType: new("Internal"),
 					LocalCIDR: v1alpha1.LocalCIDRConfig{
 						IPv4: new("192.169.10.0/24"),
 					},
@@ -297,7 +297,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 		})
 	})
 
-	Context("with a l3 vni without HostASN and without HostType", func() {
+	Context("with a l3 vni without HostASN and without HostType", GroutSupport, func() {
 		It("fails", func() {
 			vni := v1alpha1.L3VNI{
 				ObjectMeta: metav1.ObjectMeta{
@@ -324,7 +324,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 		})
 	})
 
-	Context("with a l3 vni with both HostASN and HostType", func() {
+	Context("with a l3 vni with both HostASN and HostType", GroutSupport, func() {
 		It("fails", func() {
 			vni := v1alpha1.L3VNI{
 				ObjectMeta: metav1.ObjectMeta{
@@ -336,7 +336,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 					HostSession: &v1alpha1.HostSession{
 						ASN:      64514,
 						HostASN:  new(int64(100)),
-						HostType: new("internal"),
+						HostType: new("Internal"),
 						LocalCIDR: v1alpha1.LocalCIDRConfig{
 							IPv4: new("192.169.10.0/24"),
 						},
@@ -405,7 +405,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 			Spec: v1alpha1.L3PassthroughSpec{
 				HostSession: v1alpha1.HostSession{
 					ASN:      64514,
-					HostType: new("external"),
+					HostType: new("External"),
 					LocalCIDR: v1alpha1.LocalCIDRConfig{
 						IPv4: new("192.169.10.0/24"),
 					},
@@ -453,7 +453,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 			Spec: v1alpha1.L3PassthroughSpec{
 				HostSession: v1alpha1.HostSession{
 					ASN:      64514,
-					HostType: new("internal"),
+					HostType: new("Internal"),
 					LocalCIDR: v1alpha1.LocalCIDRConfig{
 						IPv4: new("192.169.10.0/24"),
 					},
@@ -561,7 +561,7 @@ var _ = Describe("Router Host configuration", Ordered, func() {
 	})
 })
 
-var _ = Describe("Underlay external and internal configuration", Ordered, func() {
+var _ = Describe("Underlay external and internal configuration", Ordered, GroutSupport, func() {
 	var cs clientset.Interface
 	nodes := []corev1.Node{}
 
@@ -600,6 +600,14 @@ var _ = Describe("Underlay external and internal configuration", Ordered, func()
 		Expect(infra.LeafKind2Config.UpdateConfig(nodes, infra.LeafKindConfiguration{})).To(Succeed())
 		err := Updater.CleanAll()
 		Expect(err).NotTo(HaveOccurred())
+		By("waiting for the underlay to be removed from all nodes")
+		for _, node := range nodes {
+			Eventually(func(g Gomega) {
+				isConfigured, err := openperouter.UnderlayConfigured(node.Name)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(isConfigured).To(BeFalse())
+			}, 2*time.Minute, time.Second).Should(Succeed())
+		}
 	})
 
 	validateTORSession := func() {
@@ -626,7 +634,7 @@ var _ = Describe("Underlay external and internal configuration", Ordered, func()
 
 		underlay := *infra.Underlay.DeepCopy()
 		underlay.Spec.Neighbors[0].ASN = nil
-		underlay.Spec.Neighbors[0].Type = new("external")
+		underlay.Spec.Neighbors[0].Type = new("External")
 		err := Updater.Update(config.Resources{
 			Underlays: []v1alpha1.Underlay{
 				underlay,
@@ -644,7 +652,7 @@ var _ = Describe("Underlay external and internal configuration", Ordered, func()
 		underlay := *infra.Underlay.DeepCopy()
 		underlay.Spec.ASN = 64512
 		underlay.Spec.Neighbors[0].ASN = nil
-		underlay.Spec.Neighbors[0].Type = new("internal")
+		underlay.Spec.Neighbors[0].Type = new("Internal")
 		err := Updater.Update(config.Resources{
 			Underlays: []v1alpha1.Underlay{
 				underlay,
@@ -685,7 +693,7 @@ var _ = Describe("Underlay external and internal configuration", Ordered, func()
 	It("rejects resource when both neighbor ASN and Type are specified", func() {
 		underlay := *infra.Underlay.DeepCopy()
 		underlay.Spec.Neighbors[0].ASN = new(int64(100))
-		underlay.Spec.Neighbors[0].Type = new("external")
+		underlay.Spec.Neighbors[0].Type = new("External")
 		err := Updater.Update(config.Resources{
 			Underlays: []v1alpha1.Underlay{
 				underlay,
@@ -695,7 +703,7 @@ var _ = Describe("Underlay external and internal configuration", Ordered, func()
 	})
 })
 
-var _ = Describe("Underlay BFD Configuration", Ordered, func() {
+var _ = Describe("Underlay BFD Configuration", Ordered, GroutSupport, func() {
 	var cs clientset.Interface
 	nodes := []corev1.Node{}
 
@@ -872,7 +880,7 @@ var _ = Describe("Underlay BFD Configuration", Ordered, func() {
 	)
 })
 
-var _ = Describe("Add extra neighbor", Ordered, func() {
+var _ = Describe("Add extra neighbor", Ordered, GroutSupport, func() {
 	var cs clientset.Interface
 	var initialRouters openperouter.Routers
 	nodes := []corev1.Node{}
@@ -1004,7 +1012,7 @@ var _ = Describe("Add extra neighbor", Ordered, func() {
 
 })
 
-var _ = Describe("Underlay explicit address family configuration", Ordered, func() {
+var _ = Describe("Underlay explicit address family configuration", Ordered, GroutSupport, func() {
 	var cs clientset.Interface
 	nodes := []corev1.Node{}
 
@@ -1043,6 +1051,14 @@ var _ = Describe("Underlay explicit address family configuration", Ordered, func
 		Expect(infra.LeafKind2Config.UpdateConfig(nodes, infra.LeafKindConfiguration{})).To(Succeed())
 		err := Updater.CleanAll()
 		Expect(err).NotTo(HaveOccurred())
+		By("waiting for the underlay to be removed from all nodes")
+		for _, node := range nodes {
+			Eventually(func(g Gomega) {
+				isConfigured, err := openperouter.UnderlayConfigured(node.Name)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(isConfigured).To(BeFalse())
+			}, 2*time.Minute, time.Second).Should(Succeed())
+		}
 	})
 
 	validateTORSession := func(nlps ...networklayerprotocol.NLP) {

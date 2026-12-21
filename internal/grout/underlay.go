@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/openperouter/openperouter/internal/hostnetwork"
 	"github.com/openperouter/openperouter/internal/netnamespace"
+	"github.com/openperouter/openperouter/internal/sysctl"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 )
@@ -22,26 +22,14 @@ const (
 	UnderlayPortNamePrefix = "u_"
 )
 
-func HasUnderlayInterface(ctx context.Context, client *Client) (bool, error) {
-	interfaces, err := client.listInterfaces(ctx)
-	if err != nil {
-		return false, fmt.Errorf("HasUnderlayInterface: Failed to list interfaces: %w", err)
-	}
-
-	for _, iface := range interfaces {
-		if strings.HasPrefix(iface.Name, UnderlayPortNamePrefix) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// SetupUnderlay configures the underlay interface via the grout dataplane.
-// It moves the kernel interface into the router namespace, creates a grout
-// TAP port with remote= so TC ingress rules redirect incoming packets from
-// the physical interface to grout, and assigns the underlay IPs to the grout
-// port. Grout handles all L2 (ARP) and L3 forwarding; it also creates a
-// NOARP kernel interface for kernel TCP (used by FRR bgpd for BGP sessions).
+// SetupUnderlay configures the underlay interfaces via the grout dataplane.
+// Every interface is provisioned in the router namespace according to its
+// kind (host network devices are moved in, CNI interfaces are added by
+// invoking their plugin); then a grout TAP port with remote= is created so
+// TC ingress rules redirect incoming packets from the interface to grout,
+// and the underlay IPs are moved to the grout port. Grout handles all L2
+// (ARP) and L3 forwarding; it also creates a NOARP kernel interface for
+// kernel TCP (used by FRR bgpd for BGP sessions).
 func SetupUnderlay(ctx context.Context, client *Client, params hostnetwork.UnderlayParams) error {
 	slog.DebugContext(ctx, "setup underlay", "params", params)
 	defer slog.DebugContext(ctx, "setup underlay done")
@@ -56,39 +44,43 @@ func SetupUnderlay(ctx context.Context, client *Client, params hostnetwork.Under
 		}
 	}()
 
-	defaultNetNS, err := netns.Get()
+	// If any existing underlay interfaces were removed from the new list,
+	// clean them up before setting up the new ones, tearing down their
+	// grout state first.
+	existing, err := hostnetwork.UnderlayInterfaces(params.TargetNS)
 	if err != nil {
-		return fmt.Errorf("SetupUnderlay: failed to get netns handle for default namespace: %w", err)
+		return fmt.Errorf("failed to check existing underlay interfaces: %w", err)
 	}
-	defer func() {
-		if err := defaultNetNS.Close(); err != nil {
-			slog.Error("failed to close default namespace", "error", err)
+	if toRemove := hostnetwork.UnderlayInterfacesToRemove(existing, params.UnderlayInterfaces); len(toRemove) > 0 {
+		slog.InfoContext(ctx, "underlay interfaces changed, removing old interfaces before setup",
+			"toRemove", toRemove, "requested", params.UnderlayInterfaces)
+		if err := RestoreUnderlay(ctx, client, params.TargetNS, toRemove); err != nil {
+			return fmt.Errorf("failed to remove old underlay interfaces: %w", err)
 		}
-	}()
-
-	if err := validateNoStaleUnderlays(perouterNetNS, params.UnderlayInterfaces); err != nil {
-		return err
 	}
 
-	perouterNetNSHandle, err := netlink.NewHandleAt(perouterNetNS)
-	if err != nil {
-		return fmt.Errorf("SetupUnderlay: failed to get netlink handle for namespace %s: %w", perouterNetNS.String(), err)
-	}
-	defer perouterNetNSHandle.Close()
-	defaultNetNSHandle, err := netlink.NewHandleAt(defaultNetNS)
-	if err != nil {
-		return fmt.Errorf("SetupUnderlay: failed to get netlink handle for default namespace: %w", err)
-	}
-	defer defaultNetNSHandle.Close()
-
-	for _, underlayInterface := range params.UnderlayInterfaces {
-		if err := hostnetwork.MoveInterfaceToNamespace(ctx, underlayInterface, defaultNetNSHandle, perouterNetNSHandle, perouterNetNS,
-			hostnetwork.UnderlayGroupID); err != nil {
-			return err
+	for _, iface := range params.UnderlayInterfaces {
+		switch iface.Kind {
+		case hostnetwork.UnderlayInterfaceNetDev:
+			if err := hostnetwork.SetupUnderlayNetDevInterface(ctx, perouterNetNS, iface); err != nil {
+				return err
+			}
+		case hostnetwork.UnderlayInterfaceCNIDev:
+			if err := hostnetwork.SetupUnderlayCNIDevInterface(ctx, params.TargetNS, iface); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("underlay interface %s has unsupported kind %q", iface.InterfaceName, iface.Kind)
 		}
 		if err := netnamespace.In(perouterNetNS, func() error {
-			return configureUnderlayPort(ctx, client, underlayInterface)
+			return configureUnderlayPort(ctx, client, iface.InterfaceName)
 		}); err != nil {
+			return err
+		}
+	}
+
+	if params.TunnelEndpoint != nil {
+		if err := setupTunnelEndpoint(ctx, client, *params.TunnelEndpoint); err != nil {
 			return err
 		}
 	}
@@ -96,18 +88,42 @@ func SetupUnderlay(ctx context.Context, client *Client, params hostnetwork.Under
 	return nil
 }
 
-// RestoreUnderlay tears down the grout underlay ports and resets the kernel
-// group IDs on moved NICs so HasUnderlayInterface returns false on the next
-// reconcile.
-func RestoreUnderlay(ctx context.Context, client *Client, targetNS string) error {
+func setupTunnelEndpoint(ctx context.Context, client *Client, ep hostnetwork.UnderlayTunnelEndpointParams) error {
+	if err := assignIPsToGroutPort(ctx, client, defaultVRFName,
+		ep.IPv4CIDR, ep.IPv6CIDR); err != nil {
+		return fmt.Errorf("failed to assign tunnel endpoint IPs to grout underlay: %w", err)
+	}
+
+	return nil
+}
+
+// RestoreUnderlay removes the given underlay interfaces: it tears
+// down their grout ports first (migrating the underlay addresses back to the
+// kernel interfaces), then removes the interfaces from the namespace
+// according to how they were provisioned, exactly like the kernel datapath
+// does.
+func RestoreUnderlay(
+	ctx context.Context,
+	client *Client,
+	targetNS string,
+	toRemove []hostnetwork.UnderlayInterface,
+) error {
+	if len(toRemove) == 0 {
+		return nil
+	}
+
 	interfaces, err := client.listInterfaces(ctx)
 	if err != nil {
-		return fmt.Errorf("HasUnderlayInterface: Failed to list interfaces: %w", err)
+		return fmt.Errorf("RestoreUnderlay: failed to list grout interfaces: %w", err)
+	}
+	existingPorts := map[string]struct{}{}
+	for _, iface := range interfaces {
+		existingPorts[iface.Name] = struct{}{}
 	}
 
 	ns, err := netns.GetFromPath(targetNS)
 	if err != nil {
-		return fmt.Errorf("setupUnderlay: Failed to find network namespace %s: %w", targetNS, err)
+		return fmt.Errorf("RestoreUnderlay: failed to find network namespace %s: %w", targetNS, err)
 	}
 	defer func() {
 		if err := ns.Close(); err != nil {
@@ -115,13 +131,15 @@ func RestoreUnderlay(ctx context.Context, client *Client, targetNS string) error
 		}
 	}()
 
-	for _, iface := range interfaces {
-		if !strings.HasPrefix(iface.Name, UnderlayPortNamePrefix) {
+	for _, iface := range toRemove {
+		portName := UnderlayPortNamePrefix + iface.InterfaceName
+		if _, found := existingPorts[portName]; !found {
+			slog.Debug("RestoreUnderlay: port already removed", "namespace", targetNS, "port", portName)
 			continue
 		}
 
 		if err := netnamespace.In(ns, func() error {
-			if err := migrateAddressesToKernel(ctx, client, iface.Name); err != nil {
+			if err := migrateAddressesToKernel(ctx, client, portName); err != nil {
 				return fmt.Errorf("RestoreUnderlay: failed to migrate addresses back to kernel: %w", err)
 			}
 
@@ -130,29 +148,15 @@ func RestoreUnderlay(ctx context.Context, client *Client, targetNS string) error
 			return err
 		}
 
-		if err := client.deletePort(ctx, iface.Name); err != nil {
-			return fmt.Errorf("RestoreUnderlay: failed to delete grout port %s: %w", iface.Name, err)
+		if err := client.deletePort(ctx, portName); err != nil {
+			return fmt.Errorf("RestoreUnderlay: failed to delete grout port %s: %w", portName, err)
 		}
 	}
 
-	if err := hostnetwork.RestoreUnderlay(ctx, targetNS); err != nil {
+	if err := hostnetwork.RestoreUnderlay(ctx, targetNS, toRemove); err != nil {
 		return fmt.Errorf("RestoreUnderlay: failed to clean kernel underlay state: %w", err)
 	}
 
-	return nil
-}
-
-func validateNoStaleUnderlays(ns netns.NsHandle, wanted []string) error {
-	existingIfaces, err := hostnetwork.FindInterfacesInGroup(ns, hostnetwork.UnderlayGroupID)
-	if err != nil {
-		return fmt.Errorf("failed to check existing underlay interfaces: %w", err)
-	}
-	for _, name := range existingIfaces {
-		if !slices.Contains(wanted, name) {
-			return hostnetwork.UnderlayExistsError(fmt.Sprintf(
-				"existing underlay found: %s, new interfaces are %v", name, wanted))
-		}
-	}
 	return nil
 }
 
@@ -187,14 +191,26 @@ func migrateAddressesToGrout(ctx context.Context, client *Client, underlayInterf
 			return fmt.Errorf("failed to remove address %s from underlay interface: %w", cidr, err)
 		}
 
-		// FRR needs kernel routes to enstabilish BGP connections. Grout requires that all the kernel
-		// traffic must enter/leave grout via the `main` TAP device.
-		if err := ensureKernelSubnetRoute("main", addr.IPNet.String()); err != nil {
+		// FRR needs kernel routes to establish BGP connections. Grout requires that all the kernel
+		// traffic must enter grout via the `main` TAP device.
+		if err := ensureKernelSubnetRoute(defaultVRFName, addr.IPNet.String()); err != nil {
 			return fmt.Errorf("failed to add kernel route for underlay subnet %s: %w", addr, err)
 		}
 
 		slog.InfoContext(ctx, "migrated underlay address to grout", "cidr", cidr, "iface", UnderlayPortNamePrefix+underlayInterface)
 	}
+
+	// for each port, grout creates a NOARP kernel interface to make FRR zebra daemon work.
+	// 5: u_enp3s0: <BROADCAST,MULTICAST,NOARP,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000
+	//    link/ether 00:09:a8:38:8e:3b brd ff:ff:ff:ff:ff:ff promiscuity 0 allmulti 0 minmtu 68 maxmtu 65521
+	//    tun type tap ...
+	//    alias Grout control plane interface
+	// bgpd packets will leave through the `main` interface and will come back on the `u_xxx` interface, hence the
+	// need to disable rp_filter on the `u_xxx` interface.
+	if err := sysctl.Ensure(sysctl.DisableRPFilter(UnderlayPortNamePrefix + underlayInterface)); err != nil {
+		return fmt.Errorf("failed to disable rp_filter on underlay interface %s: %w", UnderlayPortNamePrefix+underlayInterface, err)
+	}
+
 	return nil
 }
 
@@ -229,7 +245,7 @@ func migrateAddressesToKernel(ctx context.Context, client *Client, underlayPortN
 	}
 
 	for _, addr := range addrs {
-		if err := removeKernelSubnetRoute("main", addr); err != nil {
+		if err := removeKernelSubnetRoute(defaultVRFName, addr); err != nil {
 			return fmt.Errorf("failed to remove kernel route for %s: %w", addr, err)
 		}
 
@@ -284,6 +300,24 @@ func removeKernelSubnetRoute(ifaceName, addr string) error {
 	}
 
 	slog.Info("removed kernel route for subnet", "cidr", addr, "src", route.Src, "ipnet", route.Dst, "iface", ifaceName)
+	return nil
+}
+
+// assignIPsToGroutPort assigns IPv4 and IPv6 addresses to a grout port via grcli.
+func assignIPsToGroutPort(ctx context.Context, client *Client, portName string, ipv4, ipv6 string) error {
+	if ipv4 == "" && ipv6 == "" {
+		return fmt.Errorf("at least one IP address must be provided (IPv4 or IPv6)")
+	}
+
+	for _, addr := range []string{ipv4, ipv6} {
+		if addr == "" {
+			continue
+		}
+		slog.DebugContext(ctx, "assigning IP to grout port", "port", portName, "addr", addr)
+		if err := client.ensureAddress(ctx, portName, addr); err != nil {
+			return fmt.Errorf("failed to assign address %s to grout port %s: %w", addr, portName, err)
+		}
+	}
 	return nil
 }
 

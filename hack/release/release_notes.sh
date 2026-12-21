@@ -2,18 +2,24 @@
 
 # Script to automate generation and committing of release notes
 # Usage:
-#   ./hack/gen_relnotes.sh           # Automates entire release notes workflow (auto-increments version)
-#   ./hack/gen_relnotes.sh <version> # Automates workflow with custom version (e.g., 1.2.3)
+#   ./hack/release/release_notes.sh
+#   ./hack/release/release_notes.sh <version>
+#   ./hack/release/release_notes.sh --unattended OWNER/REPO START_SHA END_SHA X.Y.Z
 
 set -e
 
-if [[ ! -v GITHUB_TOKEN ]]; then
-    echo "GITHUB_TOKEN is not set, please set it with a token with read permissions on commits and PRs"
+if [[ -z ${GITHUB_TOKEN:-} ]]; then
+    echo "Set GITHUB_TOKEN to a token with read permissions on commits and PRs" >&2
     exit 1
 fi
 
 script_dir=$(dirname "$(readlink -f "$0")")
 repo_root=$(cd "$script_dir/../.." && pwd)
+notes_path="$repo_root/RELEASE_NOTES.md"
+branch=${BRANCH:-main}
+owner=openperouter
+repository=openperouter
+unattended=false
 
 get_latest_version() {
     grep -m 1 "^## Release v" "$repo_root/RELEASE_NOTES.md" | sed 's/## Release v//'
@@ -32,11 +38,30 @@ increment_version() {
     echo "${major}.${minor}.${patch}"
 }
 
-if [ $# -eq 0 ] || [ $# -eq 1 ]; then
+if [[ ${1:-} == --unattended ]]; then
+    repository_pattern='^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$'
+    sha_pattern='^[[:xdigit:]]{40}$'
+    version_pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+    if [[ $# -ne 5 || ! $2 =~ $repository_pattern || ! $3 =~ $sha_pattern ||
+        ! $4 =~ $sha_pattern || ! $5 =~ $version_pattern ]]; then
+        echo "Usage: $0 --unattended OWNER/REPO START_SHA END_SHA X.Y.Z" >&2
+        exit 1
+    fi
+    unattended=true
+    branch=main
+    owner=${2%/*}
+    repository=${2#*/}
+    from=$3
+    to=$4
+    new_version=$5
+
+    if grep -Fxq "## Release v$new_version" "$notes_path"; then
+        echo "Release notes for v$new_version already exist. Generate from the source branch before adding the notes." >&2
+        exit 1
+    fi
+elif [ $# -eq 0 ] || [ $# -eq 1 ]; then
     # Automated mode
     echo "Running in automated mode..."
-
-    branch=${BRANCH:-main}
 
     # Find the SHA of the most recent "Prepare the v*" commit
     from=$(git log --all --grep="^Prepare the v" --format="%H" | head -1)
@@ -65,34 +90,30 @@ if [ $# -eq 0 ] || [ $# -eq 1 ]; then
         echo "Auto-incrementing to version: v$new_version"
     fi
 else
-    echo "Usage: $0 [version]"
+    echo "Usage: $0 [version] | --unattended OWNER/REPO START_SHA END_SHA X.Y.Z" >&2
     echo "  No arguments: Automated mode (auto-increments patch version)"
     echo "  1 argument: Automated mode with custom version (e.g., $0 1.2.3)"
     exit 1
 fi
 
-release_notes=$(mktemp)
-
-end() {
-    rm -f "$release_notes"
-}
-
-trap end EXIT SIGINT SIGTERM SIGSTOP
+notes_dir=$(mktemp -d)
+trap 'rm -rf -- "$notes_dir"' EXIT
+release_notes="$notes_dir/generated.md"
 
 echo "Generating release notes..."
 GOFLAGS=-mod=mod go run k8s.io/release/cmd/release-notes@v0.16.5 \
     --branch "$branch" \
     --required-author "" \
-    --org openperouter \
+    --org "$owner" \
     --dependencies=false \
-    --repo openperouter \
+    --repo "$repository" \
     --start-sha "$from" \
     --end-sha "$to" \
     --go-template "go-template:$script_dir/release-notes-template.md" \
     --output "$release_notes"
 
 # Update RELEASE_NOTES.md
-temp_notes=$(mktemp)
+temp_notes="$notes_dir/RELEASE_NOTES.md"
 
 echo "## Release v$new_version" > "$temp_notes"
 echo "" >> "$temp_notes"
@@ -101,28 +122,28 @@ cat "$release_notes" >> "$temp_notes"
 echo "" >> "$temp_notes"
 echo "" >> "$temp_notes"
 
-cat "$repo_root/RELEASE_NOTES.md" >> "$temp_notes"
-
-mv "$temp_notes" "$repo_root/RELEASE_NOTES.md"
-
-echo ""
-echo "Release notes have been updated in RELEASE_NOTES.md"
-echo ""
+cat "$notes_path" >> "$temp_notes"
 
 # Update website release notes by combining frontmatter with RELEASE_NOTES.md
 website_release_notes="$repo_root/website/content/docs/release-notes.md"
 website_frontmatter="$repo_root/website/content/docs/.release-notes-frontmatter.md"
-temp_website_notes=$(mktemp)
+temp_website_notes="$notes_dir/website-release-notes.md"
 
 # Combine frontmatter with RELEASE_NOTES.md content
 cat "$website_frontmatter" > "$temp_website_notes"
 echo "" >> "$temp_website_notes"
-cat "$repo_root/RELEASE_NOTES.md" >> "$temp_website_notes"
+cat "$temp_notes" >> "$temp_website_notes"
 
+mv "$temp_notes" "$notes_path"
 mv "$temp_website_notes" "$website_release_notes"
 
+echo "Release notes have been updated in RELEASE_NOTES.md"
 echo "Release notes have been updated in website/content/docs/release-notes.md"
 echo ""
+
+if [[ $unattended == true ]]; then
+    exit 0
+fi
 
 echo "Changes to be committed:"
 git diff "$repo_root/RELEASE_NOTES.md"

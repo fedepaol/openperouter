@@ -25,11 +25,12 @@ const (
 )
 
 type VNIParams struct {
-	VRF       string `json:"vrf"`
-	TargetNS  string `json:"targetns"`
-	VTEPIP    string `json:"vtepip"`
-	VNI       int32  `json:"vni"`
-	VXLanPort *int32 `json:"vxlanport,omitempty"`
+	VRF            string `json:"vrf"`
+	TargetNS       string `json:"targetns"`
+	VTEPIP         string `json:"vtepip"`
+	VNI            int32  `json:"vni"`
+	VXLanPort      *int32 `json:"vxlanPort,omitempty"`
+	TunnelOverhead int    `json:"tunneloverhead"`
 }
 
 type L3VNIParams struct {
@@ -54,7 +55,7 @@ type L2VNIParams struct {
 	VNIParams    `json:",inline"`
 	Name         string      `json:"name"`
 	L2GatewayIPs []string    `json:"l2gatewayips"`
-	HostMaster   *HostMaster `json:"hostmaster"`
+	HostMaster   *HostMaster `json:"hostMaster"`
 }
 
 type HostMaster struct {
@@ -65,9 +66,9 @@ type HostMaster struct {
 
 const (
 	VRFLinkType       = "vrf"
-	BridgeLinkType    = "linux-bridge"
+	BridgeLinkType    = "LinuxBridge"
 	VXLanLinkType     = "vxlan"
-	OVSBridgeLinkType = "ovs-bridge"
+	OVSBridgeLinkType = "OVSBridge"
 )
 
 type NotRouterInterfaceError struct {
@@ -78,11 +79,30 @@ func (e NotRouterInterfaceError) Error() string {
 	return fmt.Sprintf("interface %s is not a router interface", e.Name)
 }
 
+func setupVRFInNS(ctx context.Context, params VNIParams) error {
+	ns, err := netns.GetFromPath(params.TargetNS)
+	if err != nil {
+		return fmt.Errorf("failed to get network namespace %s: %w", params.TargetNS, err)
+	}
+	defer func() {
+		if err := ns.Close(); err != nil {
+			slog.Error("failed to close namespace", "namespace", params.TargetNS, "error", err)
+		}
+	}()
+	return netnamespace.In(ns, func() error {
+		slog.DebugContext(ctx, "setting up vrf", "vrf", params.VRF)
+		return setupVRF(params.VRF)
+	})
+}
+
 // SetupL3VNI sets up a Layer 3 VNI in the target namespace.
-// It uses setupVNI to create the necessary VRF, bridge, and
-// VXLan interface, and moves the veth to the VRF corresponding
+// It creates the VRF, then uses setupVNI to create the bridge
+// and VXLan interface, and moves the veth to the VRF corresponding
 // to the L3 routing domain, exposing it to the default host namespace.
 func SetupL3VNI(ctx context.Context, params L3VNIParams) error {
+	if err := setupVRFInNS(ctx, params.VNIParams); err != nil {
+		return fmt.Errorf("SetupL3VNI: failed to setup VRF: %w", err)
+	}
 	if err := setupVNI(ctx, params.VNIParams, setAddrGenModeNone); err != nil {
 		return fmt.Errorf("SetupL3VNI: failed to setup VNI: %w", err)
 	}
@@ -100,16 +120,18 @@ func SetupL3VNI(ctx context.Context, params L3VNIParams) error {
 		params.TargetNS,
 		params.LinkIPs,
 		params.VRF,
-		VXLanOverhead); err != nil {
+		params.TunnelOverhead); err != nil {
 		return fmt.Errorf("SetupL3VNI: failed to setup host veth pair: %w", err)
 	}
 	return nil
 }
 
 // SetupL2VNI sets up a Layer 2 VNI in the target namespace.
-// It uses setupVNI to create the necessary VRF, bridge, and
-// VXLan interface, and enslaves the veth leg to the bridge,
-// exposing the L2 domain to the default host namespace.
+// It uses setupVNI to create the bridge and VXLan interface,
+// and connects the veth leg to the bridge, exposing the L2
+// domain to the default host namespace.
+// The VRF must already exist (created by SetupL3VNI); setupBridge
+// looks it up and binds the bridge to it.
 func SetupL2VNI(ctx context.Context, params L2VNIParams) error {
 	if err := setupVNI(ctx, params.VNIParams); err != nil {
 		return fmt.Errorf("SetupL2VNI: failed to setup VNI: %w", err)
@@ -141,12 +163,12 @@ func SetupL2VNI(ctx context.Context, params L2VNIParams) error {
 	}
 	slog.Info("SetupL2VNI: found host veth", "name", vethNames.HostSide, "index", hostVeth.Attrs().Index)
 
-	underlayMTU, err := findUnderlayMTU(ns)
+	underlayMTU, err := FindUnderlayMTU(ns)
 	if err != nil {
 		return fmt.Errorf("could not find underlay MTU: %w", err)
 	}
 
-	if err := setVethMTUForTunnelOverhead(hostVeth, underlayMTU, VXLanOverhead); err != nil {
+	if err := SetVethMTUForTunnelOverhead(hostVeth, underlayMTU, params.TunnelOverhead); err != nil {
 		return fmt.Errorf("SetupL2VNI: failed to set MTU on host veth %s: %w", vethNames.HostSide, err)
 	}
 
@@ -171,7 +193,7 @@ func setupL2VNIRouterSide(params L2VNIParams, vethName string, underlayMTU int) 
 		return fmt.Errorf("could not find peer veth %s in namespace %s: %w", vethName, params.TargetNS, err)
 	}
 
-	if err := setVethMTUForTunnelOverhead(peVeth, underlayMTU, VXLanOverhead); err != nil {
+	if err := SetVethMTUForTunnelOverhead(peVeth, underlayMTU, params.TunnelOverhead); err != nil {
 		return fmt.Errorf("failed to set MTU on pe veth %s: %w", vethName, err)
 	}
 
@@ -225,10 +247,12 @@ func setupHostMaster(ctx context.Context, params L2VNIParams, hostVeth netlink.L
 
 // setupVNI sets up the configuration required by FRR to
 // serve a given VNI in the target namespace. This includes:
-// - a linux VRF (only when params.VRF is non-empty)
-// - a linux Bridge, enslaved to the VRF when one exists
+// - a linux Bridge, bound to the VRF when params.VRF is non-empty
 // - a VXLan interface
-func setupVNI(ctx context.Context, params VNIParams, options ...NetlinkOption) error {
+//
+// The VRF must already exist when params.VRF is set; setupBridge
+// looks it up and returns an error if it is missing.
+func setupVNI(ctx context.Context, params VNIParams, bridgeOptions ...NetlinkOption) error {
 	slog.DebugContext(ctx, "setting up VNI", "params", params)
 	defer slog.DebugContext(ctx, "end setting up VNI", "params", params)
 	ns, err := netns.GetFromPath(params.TargetNS)
@@ -242,18 +266,8 @@ func setupVNI(ctx context.Context, params VNIParams, options ...NetlinkOption) e
 	}()
 
 	return netnamespace.In(ns, func() error {
-		var vrf *netlink.Vrf
-		if params.VRF != "" {
-			slog.DebugContext(ctx, "setting up vrf", "vrf", params.VRF)
-			var err error
-			vrf, err = setupVRF(params.VRF)
-			if err != nil {
-				return err
-			}
-		}
-
 		slog.DebugContext(ctx, "setting up bridge")
-		bridge, err := setupBridge(params, vrf, options...)
+		bridge, err := setupBridge(params, bridgeOptions...)
 		if err != nil {
 			return err
 		}
@@ -277,7 +291,7 @@ func RemoveNonConfiguredVNIs(targetNS string, params []VNIParams) error {
 		vnis[p.VNI] = true
 	}
 
-	failedDeletes := removeHostSideVNIs(vnis)
+	errs := removeHostSideVNIs(vnis)
 
 	ns, err := netns.GetFromPath(targetNS)
 	if err != nil {
@@ -291,13 +305,15 @@ func RemoveNonConfiguredVNIs(targetNS string, params []VNIParams) error {
 
 	if err := netnamespace.In(ns, func() error {
 		nsErrors := removeNamespaceSideVNIs(vnis)
-		failedDeletes = append(failedDeletes, nsErrors...)
-		return errors.Join(failedDeletes...)
+		return errors.Join(nsErrors...)
 	}); err != nil {
-		return err
+		errs = append(errs, err)
 	}
 
-	return errors.Join(failedDeletes...)
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("RemoveNonConfiguredVNIs: %w", err)
+	}
+	return nil
 }
 
 func removeHostSideVNIs(vnis map[int32]bool) []error {

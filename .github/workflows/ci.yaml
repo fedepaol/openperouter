@@ -67,7 +67,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
           cache: true
@@ -99,7 +99,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
           cache: true
@@ -126,7 +126,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
           cache: true
@@ -157,7 +157,7 @@ jobs:
           make test
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9.2.0
+        uses: golangci/golangci-lint-action@v9.3.0
         with:
           version: v2.9.0
 
@@ -198,12 +198,12 @@ jobs:
       fail-fast: true
     steps:
       - name: Code checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Setup docker buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build and export the image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           tags: quay.io/openperouter/router:main-grout,localhost:5000/router:main-grout
@@ -212,7 +212,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Upload openperouter artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           retention-days: 1
           name: image-tar-openperouter-grout
@@ -248,7 +248,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
           cache: true
@@ -257,6 +257,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install linux-modules-extra-$(uname -r)
+
+      # rp_filter is off on CI runners; enable it so kind nodes inherit a production-like default
+      - name: Enable rp_filter
+        run: |
+          sudo sysctl -w net.ipv4.conf.default.rp_filter=1
+          sudo sysctl -w net.ipv4.conf.default.log_martians=1
 
       - name: Disable containerd image store
         run: |
@@ -304,12 +310,20 @@ jobs:
             sleep 5; 
             kubectl -n openperouter-system wait --for=condition=Ready pods -l "component in (controller,router,nodemarker)" --timeout 300s; 
           fi
-          if [ ${{ matrix.deployment }} = "operator-grout" ]; then 
-            IMG_TAG="main-grout" IMG_REPO="quay.io/openperouter" make load-on-kind; 
-            kubectl apply -f operator/config/samples/openperouter.yaml; 
-            kubectl patch openperouter openperouter -n openperouter-system --type merge -p '{"spec":{"datapath":"grout"}}'
-            sleep 5; 
-            kubectl -n openperouter-system wait --for=condition=Ready pods -l "component in (controller,router,nodemarker)" --timeout 300s; 
+          if [ ${{ matrix.deployment }} = "operator-grout" ]; then
+            IMG_TAG="main-grout" IMG_REPO="quay.io/openperouter" make load-on-kind;
+            kubectl apply -f - <<EOF
+          apiVersion: network.openperouter.io/v1alpha1
+          kind: OpenPERouter
+          metadata:
+            name: openperouter
+            namespace: openperouter-system
+          spec:
+            logLevel: debug
+            datapath: grout
+          EOF
+            sleep 5;
+            kubectl -n openperouter-system wait --for=condition=Ready pods -l "component in (controller,router,nodemarker)" --timeout 300s;
           fi
 
 
@@ -328,10 +342,25 @@ jobs:
             make e2etests
           fi
 
+      - name: Upload e2e test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          retention-days: 1
+          name: e2e-reports-${{ matrix.deployment }}
+          path: /tmp/kind_logs/e2e-report*.json
+          if-no-files-found: ignore
+
       - name: Export kind logs
         if: ${{ failure() }}
         run:
           make kind-export-logs
+
+      # Needed to debug kernel "martian source" packets
+      - name: Collect dmesg logs
+        if: ${{ failure() }}
+        run: |
+          sudo dmesg -T > /tmp/kind_logs/dmesg.log
 
       - name: Collect veth monitor logs
         if: ${{ failure() }}
@@ -370,7 +399,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
           cache: true

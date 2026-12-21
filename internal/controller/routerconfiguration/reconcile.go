@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -27,7 +28,7 @@ type DatapathConfigurator interface {
 	Configure(ctx context.Context, config interfacesConfiguration) error
 }
 
-func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeIndex int, logLevel,
+func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeIndex int, logLevel string,
 	frrConfigPath, targetNamespace string, updater frr.ConfigUpdater,
 	datapathConfigurator DatapathConfigurator, frrConfigurator frrConfiguratorType) error {
 	normalizeConfig(&apiConfig)
@@ -49,12 +50,6 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 	validL3VPNs, err = conversion.FilterValidL3VPNs(apiConfig.L3VPNs)
 	resourceErrors = append(resourceErrors, err)
 
-	if err := conversion.DetectMutuallyExclusiveOverlays(validL3VNIs, validL3VPNs); err != nil {
-		validL3VNIs = []v1alpha1.L3VNI{}
-		validL3VPNs = []v1alpha1.L3VPN{}
-		resourceErrors = append(resourceErrors, err)
-	}
-
 	if conversion.HasMissingSRv6ForL3VPNs(apiConfig.Underlays, validL3VPNs) {
 		resourceErrors = append(
 			resourceErrors,
@@ -67,33 +62,29 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 	validL2VNIs, err = conversion.FilterValidL2VNIs(apiConfig.L2VNIs)
 	resourceErrors = append(resourceErrors, err)
 
-	var vnis map[int32]string
-	validL3VNIs, vnis, err = conversion.FilterUniqueL3VNIs(validL3VNIs)
+	var allocatedRDAssignedNumberToOwner map[int32]string
+	validL3VNIs, allocatedRDAssignedNumberToOwner, err = conversion.FilterUniqueL3VNIs(validL3VNIs)
 	resourceErrors = append(resourceErrors, err)
 
-	var rdAssignedNumbers map[int32]string
-	validL3VPNs, rdAssignedNumbers, err = conversion.FilterUniqueL3VPNs(validL3VPNs)
+	var allocatedRDAssignedNumberToVPN map[int32]string
+	validL3VPNs, allocatedRDAssignedNumberToVPN, err = conversion.FilterUniqueL3VPNs(validL3VPNs, allocatedRDAssignedNumberToOwner)
 	resourceErrors = append(resourceErrors, err)
-	// TODO: This is safe today, but may cause issues when we change to per-VRF mutual exclusivity
-	// for L3VNI and L3VPN.
-	maps.Copy(vnis, rdAssignedNumbers)
+	maps.Copy(allocatedRDAssignedNumberToOwner, allocatedRDAssignedNumberToVPN)
 
-	validL2VNIs, err = conversion.FilterUniqueL2VNIs(validL2VNIs, vnis)
+	validL2VNIs, err = conversion.FilterUniqueL2VNIs(validL2VNIs, allocatedRDAssignedNumberToOwner)
 	resourceErrors = append(resourceErrors, err)
 
-	var vrfs sets.Set[string]
-	validL3VNIs, vrfs, err = conversion.FilterUniqueVRFsForL3VNIs(validL3VNIs)
+	var vrfToVNI map[string]types.NamespacedName
+	validL3VNIs, vrfToVNI, err = conversion.FilterUniqueVRFsForL3VNIs(validL3VNIs)
 	resourceErrors = append(resourceErrors, err)
 
-	var vrfsForL3VPN sets.Set[string]
-	validL3VPNs, vrfsForL3VPN, err = conversion.FilterUniqueVRFsForL3VPNs(validL3VPNs)
+	validL3VPNs, err = conversion.FilterUniqueVRFsForL3VPNs(validL3VPNs, vrfToVNI)
 	resourceErrors = append(resourceErrors, err)
-	vrfs = vrfs.Union(vrfsForL3VPN)
+
+	validL2VNIs, err = filterL2VNIsWithInvalidRoutingDomain(validL2VNIs, validL3VNIs, validL3VPNs)
+	resourceErrors = append(resourceErrors, err)
 
 	validL3VNIs, validL3VPNs, validL2VNIs, err = conversion.FilterValidVRFSubnets(validL3VNIs, validL3VPNs, validL2VNIs)
-	resourceErrors = append(resourceErrors, err)
-
-	validL2VNIs, err = filterL2VNIsWithoutVRF(validL2VNIs, vrfs)
 	resourceErrors = append(resourceErrors, err)
 
 	var validPassthrough []v1alpha1.L3Passthrough
@@ -111,6 +102,24 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 		L2VNIs:        validL2VNIs,
 		L3Passthrough: validPassthrough,
 		RawFRRConfigs: apiConfig.RawFRRConfigs,
+		Passwords:     apiConfig.Passwords,
+	}
+
+	// The FRR configuration must be applied before the datapath creates the kernel
+	// objects it references. bgpd handles ZEBRA_VNI_ADD in bgp_evpn_local_vni_add(),
+	// which dereferences the instance returned by bgp_get_evpn() without checking it
+	// for NULL, so a VXLAN interface showing up while FRR has no EVPN instance
+	// configured crashes bgpd. See https://github.com/FRRouting/frr/issues/22851.
+	// Removals keep working in this order because ZEBRA_VNI_DEL does not touch the
+	// EVPN instance, and FRR stops referencing the objects before they are deleted.
+	if err = frrConfigurator(ctx, frrConfigData{
+		configFile:    frrConfigPath,
+		updater:       updater,
+		APIConfigData: config,
+		nodeIndex:     nodeIndex,
+		logLevel:      logLevel,
+	}); err != nil {
+		return err
 	}
 
 	err = datapathConfigurator.Configure(ctx, interfacesConfiguration{
@@ -123,34 +132,59 @@ func Reconcile(ctx context.Context, apiConfig conversion.APIConfigData, nodeInde
 	}
 	resourceErrors = append(resourceErrors, err)
 
-	if err = frrConfigurator(ctx, frrConfigData{
-		configFile:    frrConfigPath,
-		updater:       updater,
-		APIConfigData: config,
-		nodeIndex:     nodeIndex,
-		logLevel:      logLevel,
-	}); err != nil {
-		return err
-	}
-
 	return errors.Join(resourceErrors...)
 }
 
-// filterL2VNIsWithoutVRF must be called after all L3VNI / L3VPN filtering is complete.
-func filterL2VNIsWithoutVRF(l2Vnis []v1alpha1.L2VNI, existingVRFs sets.Set[string]) ([]v1alpha1.L2VNI, error) {
-	var valid []v1alpha1.L2VNI
+// filterL2VNIsWithInvalidRoutingDomain must be called after all L3VNI/L3VPN filtering is complete.
+func filterL2VNIsWithInvalidRoutingDomain(
+	l2Vnis []v1alpha1.L2VNI,
+	validL3VNIs []v1alpha1.L3VNI,
+	validL3VPNs []v1alpha1.L3VPN,
+) ([]v1alpha1.L2VNI, error) {
+	if len(l2Vnis) == 0 {
+		return l2Vnis, nil
+	}
+
+	validL3VNINames := sets.New[string]()
+	for _, l3 := range validL3VNIs {
+		validL3VNINames.Insert(l3.Name)
+	}
+	validL3VPNNames := sets.New[string]()
+	for _, vpn := range validL3VPNs {
+		validL3VPNNames.Insert(vpn.Name)
+	}
+	valid := make([]v1alpha1.L2VNI, 0, len(l2Vnis))
 	var resourceErrors []error
 	for _, l2 := range l2Vnis {
-		if l2.Spec.VRF != nil && *l2.Spec.VRF != "" && !existingVRFs.Has(*l2.Spec.VRF) {
-			resourceErrors = append(resourceErrors, &openpeerrors.ResourceError{
-				Obj: v1alpha1.FailedResource{
-					Kind:    openpeerrors.KindL2VNI,
-					Name:    l2.Name,
-					Reason:  v1alpha1.FailedResourceReasonDependencyFailed,
-					Message: fmt.Sprintf("no valid L3 resource for VRF %q", *l2.Spec.VRF),
-				},
-			})
+		if l2.Spec.RoutingDomain == nil {
+			valid = append(valid, l2)
 			continue
+		}
+		switch l2.Spec.RoutingDomain.Type {
+		case v1alpha1.RoutingDomainTypeL3VNI:
+			if l2.Spec.RoutingDomain.L3VNI != nil && !validL3VNINames.Has(l2.Spec.RoutingDomain.L3VNI.Name) {
+				resourceErrors = append(resourceErrors, &openpeerrors.ResourceError{
+					Obj: v1alpha1.FailedResource{
+						Kind:    openpeerrors.KindL2VNI,
+						Name:    l2.Name,
+						Reason:  v1alpha1.FailedResourceReasonDependencyFailed,
+						Message: fmt.Sprintf("referenced L3VNI %q not found", l2.Spec.RoutingDomain.L3VNI.Name),
+					},
+				})
+				continue
+			}
+		case v1alpha1.RoutingDomainTypeL3VPN:
+			if l2.Spec.RoutingDomain.L3VPN != nil && !validL3VPNNames.Has(l2.Spec.RoutingDomain.L3VPN.Name) {
+				resourceErrors = append(resourceErrors, &openpeerrors.ResourceError{
+					Obj: v1alpha1.FailedResource{
+						Kind:    openpeerrors.KindL2VNI,
+						Name:    l2.Name,
+						Reason:  v1alpha1.FailedResourceReasonDependencyFailed,
+						Message: fmt.Sprintf("referenced L3VPN %q not found", l2.Spec.RoutingDomain.L3VPN.Name),
+					},
+				})
+				continue
+			}
 		}
 		valid = append(valid, l2)
 	}

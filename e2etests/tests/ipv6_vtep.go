@@ -20,13 +20,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clientset "k8s.io/client-go/kubernetes"
-	"k8s.io/utils/ptr"
 )
 
 var _ = Describe("IPv6 VTEP", Ordered, func() {
 	const (
 		testNamespace             = "test-ipv6-vtep"
-		linuxBridgeHostAttachment = "linux-bridge"
+		linuxBridgeHostAttachment = "LinuxBridge"
 	)
 
 	var (
@@ -54,12 +53,12 @@ var _ = Describe("IPv6 VTEP", Ordered, func() {
 			},
 			Neighbors: []v1alpha1.Neighbor{
 				{
-					ASN:     ptr.To(int64(64512)),
-					Address: ptr.To("192.168.11.2"),
+					ASN:     new(int64(64512)),
+					Address: new("192.168.11.2"),
 				},
 				{
-					ASN:     ptr.To(int64(64513)),
-					Address: ptr.To("192.168.12.2"),
+					ASN:     new(int64(64513)),
+					Address: new("192.168.12.2"),
 				},
 			},
 			TunnelEndpoint: &v1alpha1.TunnelEndpointConfig{
@@ -85,13 +84,13 @@ var _ = Describe("IPv6 VTEP", Ordered, func() {
 			Namespace: openperouter.Namespace,
 		},
 		Spec: v1alpha1.L2VNISpec{
-			VRF:          ptr.To("red"),
-			VNI:          110,
-			L2GatewayIPs: []string{"192.171.24.1/24"},
+			RoutingDomain: l3vniRoutingDomain("red-v4"),
+			VNI:           110,
+			GatewayIPs:    []string{"192.171.24.1/24"},
 			HostMaster: &v1alpha1.HostMaster{
 				Type: linuxBridgeHostAttachment,
 				LinuxBridge: &v1alpha1.LinuxBridgeConfig{
-					AutoCreate: ptr.To(true),
+					Lifecycle: v1alpha1.BridgeLifecycleManaged,
 				},
 			},
 		},
@@ -105,7 +104,7 @@ var _ = Describe("IPv6 VTEP", Ordered, func() {
 		Spec: v1alpha1.L3VNISpec{
 			VRF:                   "green",
 			VNI:                   300,
-			UnderlayAddressFamily: ptr.To("ipv6"),
+			UnderlayAddressFamily: new("IPv6"),
 		},
 	}
 
@@ -115,14 +114,14 @@ var _ = Describe("IPv6 VTEP", Ordered, func() {
 			Namespace: openperouter.Namespace,
 		},
 		Spec: v1alpha1.L2VNISpec{
-			VRF:                   ptr.To("green"),
+			RoutingDomain:         l3vniRoutingDomain("green-v6"),
 			VNI:                   310,
-			UnderlayAddressFamily: ptr.To("ipv6"),
-			L2GatewayIPs:          []string{"192.173.24.1/24"},
+			UnderlayAddressFamily: new("IPv6"),
+			GatewayIPs:            []string{"192.173.24.1/24"},
 			HostMaster: &v1alpha1.HostMaster{
 				Type: linuxBridgeHostAttachment,
 				LinuxBridge: &v1alpha1.LinuxBridgeConfig{
-					AutoCreate: ptr.To(true),
+					Lifecycle: v1alpha1.BridgeLifecycleManaged,
 				},
 			},
 		},
@@ -220,7 +219,7 @@ var _ = Describe("IPv6 VTEP", Ordered, func() {
 		GinkgoHelper()
 
 		nadMaster := fmt.Sprintf("br-hs-%d", l2vni.Spec.VNI)
-		nad, err := k8s.CreateMacvlanNad(fmt.Sprintf("%d", l2vni.Spec.VNI), testNamespace, nadMaster, l2vni.Spec.L2GatewayIPs)
+		nad, err := k8s.CreateMacvlanNad(fmt.Sprintf("%d", l2vni.Spec.VNI), testNamespace, nadMaster, l2vni.Spec.GatewayIPs)
 		Expect(err).NotTo(HaveOccurred())
 
 		firstPod, err := k8s.CreateAgnhostPod(cs, firstName, testNamespace,

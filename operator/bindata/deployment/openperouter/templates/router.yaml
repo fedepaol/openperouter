@@ -124,9 +124,6 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: frr
-        {{- if .Values.openperouter.multusNetworkAnnotation }}
-        k8s.v1.cni.cncf.io/networks: {{ .Values.openperouter.multusNetworkAnnotation | quote }}
-        {{- end }}
       labels:
         {{- include "openperouter.selectorLabels" . | nindent 8 }}
         component: router
@@ -146,15 +143,25 @@ spec:
       hostNetwork: true
       terminationGracePeriodSeconds: 10
       shareProcessNamespace: true
+      securityContext:
+        supplementalGroups: [92, 102]
       containers:
       - name: frr
         securityContext:
+          allowPrivilegeEscalation: false
           capabilities:
+            drop: ["ALL"]
             add:
             - NET_ADMIN
             - NET_RAW
             - SYS_ADMIN
             - NET_BIND_SERVICE
+            - SETUID
+            - SETGID
+            - CHOWN
+            - DAC_OVERRIDE
+          seccompProfile:
+            type: Unconfined
         image: {{ .Values.openperouter.image.repository }}:{{ .Values.openperouter.image.tag | default .Chart.AppVersion }}
         {{- if .Values.openperouter.image.pullPolicy }}
         imagePullPolicy: {{ .Values.openperouter.image.pullPolicy }}
@@ -174,6 +181,7 @@ spec:
           - name: netns
             mountPath: /var/run/netns
             mountPropagation: HostToContainer
+            readOnly: true
           {{- if eq .Values.openperouter.datapath "grout" }}
           - name: grout-socket
             mountPath: /var/run/grout
@@ -229,6 +237,11 @@ spec:
         securityContext:
           seLinuxOptions:
             type: spc_t
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+          seccompProfile:
+            type: RuntimeDefault
         volumeMounts:
           - name: frrconfig
             mountPath: /etc/frr
@@ -263,7 +276,17 @@ spec:
       {{- if eq .Values.openperouter.datapath "grout" }}
       - name: grout
         securityContext:
-          privileged: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+            add:
+            - SYS_ADMIN
+            - NET_ADMIN
+            - NET_RAW
+            - IPC_LOCK
+          seccompProfile:
+            type: Unconfined
         image: "{{ .Values.openperouter.grout.image.repository }}:{{ .Values.openperouter.grout.image.tag }}"
         {{- if .Values.openperouter.grout.image.pullPolicy }}
         imagePullPolicy: {{ .Values.openperouter.grout.image.pullPolicy }}
@@ -271,6 +294,27 @@ spec:
         env:
           - name: GROUT_SOCK_PATH
             value: "/var/run/grout/grout.sock"
+          # TAP/test-mode sizing. Grout defaults target a full-table router and
+          # would exhaust typical pod memory when allocating per-VRF FIBs.
+          # _DUMMY_ skips the LPM tables that dominate that cost.
+          - name: GROUT_MAX_IFACES
+            value: "128"
+          - name: GROUT_MEMPOOL_CHUNK_SIZE
+            value: "2047"
+          - name: GROUT_MAX_NEXTHOPS
+            value: "4096"
+          - name: GROUT_MAX_ROUTES
+            value: "4096"
+          - name: GROUT_MAX_FDB_ENTRIES
+            value: "512"
+          - name: GROUT_MAX_CONNTRACKS
+            value: "128"
+          - name: GROUT_PORT_QUEUE_SIZE
+            value: "128"
+          - name: GROUT_FIB4_ALGORITHM
+            value: _DUMMY_
+          - name: GROUT_FIB6_ALGORITHM
+            value: _DUMMY_
         command:
           - /bin/sh
           - -c
@@ -301,6 +345,10 @@ spec:
           - name: host-nsenter
             mountPath: /usr/bin/nsenter
             readOnly: true
+          - name: dev-net-tun
+            mountPath: /dev/net/tun
+          - name: dpdk-runtime
+            mountPath: /var/run/dpdk
         {{- with .Values.openperouter.grout.resources }}
         resources:
           {{- toYaml . | nindent 12 }}
@@ -310,27 +358,30 @@ spec:
             command: ["/bin/sh", "-c", "grcli -e"]
           initialDelaySeconds: 2
           periodSeconds: 5
+          timeoutSeconds: 5
           failureThreshold: 12
         readinessProbe:
           exec:
             command: ["/bin/sh", "-c", "grcli -e"]
           periodSeconds: 10
+          timeoutSeconds: 5
         livenessProbe:
           exec:
             command: ["/bin/sh", "-c", "grcli -e"]
           periodSeconds: 30
+          timeoutSeconds: 5
       {{- end }}
-      tolerations:
-      {{- if .Values.openperouter.runOnMaster }}
-      - effect: NoSchedule
-        key: node-role.kubernetes.io/master
-        operator: Exists
-      - effect: NoSchedule
-        key: node-role.kubernetes.io/control-plane
-        operator: Exists
+      {{- with .Values.openperouter.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- with .Values.openperouter.tolerations }}
-        {{- toYaml . | nindent 6 }}
+      tolerations:
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+      {{- with .Values.openperouter.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- with .Values.openperouter.priorityClassName }}
       priorityClassName: {{ . | quote }}
@@ -359,10 +410,22 @@ spec:
           hostPath:
             path: /usr/bin/nsenter
             type: File
+        - name: dev-net-tun
+          hostPath:
+            path: /dev/net/tun
+            type: CharDevice
+        - name: dpdk-runtime
+          emptyDir: {}
         {{- end }}
       initContainers:
         # Copies the initial config files with the right permissions to the shared volume.
         - name: cp-frr-files
+          securityContext:
+            capabilities:
+              drop: ["ALL"]
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
           image: {{ .Values.openperouter.image.repository }}:{{ .Values.openperouter.image.tag | default .Chart.AppVersion }}
           {{- if .Values.openperouter.image.pullPolicy }}
           imagePullPolicy: {{ .Values.openperouter.image.pullPolicy }}

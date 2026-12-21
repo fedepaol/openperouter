@@ -1,8 +1,9 @@
 l3vpns:
-  - hostsession:
+  - name: red
+    hostSession:
       asn: 64514
-      hostasn: 64515
-      localcidr:
+      hostASN: 64515
+      localCIDR:
         ipv4: 192.169.10.0/24
     vrf: red
     rdAssignedNumber: 100
@@ -10,3 +11,16 @@ l3vpns:
     - "64514:100"
     importRTs:
     - "64520:100"
+l2vnis:
+  - name: l2-over-vpn
+    vni: 210
+    routingDomain:
+      type: L3VPN
+      l3vpn:
+        name: red
+    hostMaster:
+      type: LinuxBridge
+      linuxBridge:
+        lifecycle: Managed
+    gatewayIPs:
+    - "192.170.1.1/24"

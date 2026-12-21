@@ -148,7 +148,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l3VNI("l3-a", "vrfA", 100),
 			},
 			l2VNIs: []v1alpha1.L2VNI{
-				l2VNI("connected", new("vrfA"), 200),
+				l2VNI("connected", l3vniRoutingDomain("l3-a"), 200),
 				l2VNI("disconnected", nil, 201),
 			},
 			wantConfig: conversion.APIConfigData{
@@ -156,7 +156,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					l3VNI("l3-a", "vrfA", 100),
 				},
 				L2VNIs: []v1alpha1.L2VNI{
-					l2VNI("connected", new("vrfA"), 200),
+					l2VNI("connected", l3vniRoutingDomain("l3-a"), 200),
 					l2VNI("disconnected", nil, 201),
 				},
 			},
@@ -168,7 +168,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l3VPN("l3-a", "vrfA", 100),
 			},
 			l2VNIs: []v1alpha1.L2VNI{
-				l2VNI("connected", new("vrfA"), 200),
+				l2VNI("connected", l3vpnRoutingDomain("l3-a"), 200),
 				l2VNI("disconnected", nil, 201),
 			},
 			wantConfig: conversion.APIConfigData{
@@ -177,7 +177,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					l3VPN("l3-a", "vrfA", 100),
 				},
 				L2VNIs: []v1alpha1.L2VNI{
-					l2VNI("connected", new("vrfA"), 200),
+					l2VNI("connected", l3vpnRoutingDomain("l3-a"), 200),
 					l2VNI("disconnected", nil, 201),
 				},
 			},
@@ -301,19 +301,19 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l3VNI("good-l3", "vrfA", 100),
 			},
 			l2VNIs: []v1alpha1.L2VNI{
-				l2VNI("good-l2", new("vrfA"), 200),
-				l2VNI("orphan-l2", new("vrfMissing"), 300),
+				l2VNI("good-l2", l3vniRoutingDomain("good-l3"), 200),
+				l2VNI("orphan-l2", l3vniRoutingDomain("l3vni-missing"), 300),
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL2VNI, Name: "orphan-l2", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
-					Message: `no valid L3 resource for VRF "vrfMissing"`},
+					Message: `referenced L3VNI "l3vni-missing" not found`},
 			},
 			wantConfig: conversion.APIConfigData{
 				L3VNIs: []v1alpha1.L3VNI{
 					l3VNI("good-l3", "vrfA", 100),
 				},
 				L2VNIs: []v1alpha1.L2VNI{
-					l2VNI("good-l2", new("vrfA"), 200),
+					l2VNI("good-l2", l3vniRoutingDomain("good-l3"), 200),
 				},
 			},
 		},
@@ -324,12 +324,12 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l3VPN("good-l3", "vrfA", 100),
 			},
 			l2VNIs: []v1alpha1.L2VNI{
-				l2VNI("good-l2", new("vrfA"), 200),
-				l2VNI("orphan-l2", new("vrfMissing"), 300),
+				l2VNI("good-l2", l3vpnRoutingDomain("good-l3"), 200),
+				l2VNI("orphan-l2", l3vpnRoutingDomain("vpn-missing"), 300),
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL2VNI, Name: "orphan-l2", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
-					Message: `no valid L3 resource for VRF "vrfMissing"`},
+					Message: `referenced L3VPN "vpn-missing" not found`},
 			},
 			wantConfig: conversion.APIConfigData{
 				Underlays: srv6Underlays(),
@@ -337,7 +337,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					l3VPN("good-l3", "vrfA", 100),
 				},
 				L2VNIs: []v1alpha1.L2VNI{
-					l2VNI("good-l2", new("vrfA"), 200),
+					l2VNI("good-l2", l3vpnRoutingDomain("good-l3"), 200),
 				},
 			},
 		},
@@ -348,7 +348,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l3VPN("good-l3", "vrfA", 100),
 			},
 			l2VNIs: []v1alpha1.L2VNI{
-				l2VNI("good-l2", new("vrfA"), 200),
+				l2VNI("good-l2", l3vpnRoutingDomain("good-l3"), 200),
 			},
 			wantConfig: conversion.APIConfigData{
 				Underlays: srv6Underlays(),
@@ -356,28 +356,82 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					l3VPN("good-l3", "vrfA", 100),
 				},
 				L2VNIs: []v1alpha1.L2VNI{
-					l2VNI("good-l2", new("vrfA"), 200),
+					l2VNI("good-l2", l3vpnRoutingDomain("good-l3"), 200),
 				},
 			},
 		},
 		{
-			name: "L3VPN with L3VNI reports failure but reconciles other resources",
+			name:      "L3VPN with L3VNI in same VRF reports failure but reconciles other resources (L2VNI ref: L3VNI)",
+			underlays: srv6Underlays(),
 			l3VNIs: []v1alpha1.L3VNI{
-				l3VNI("bad-l3-vni", "vrfA", 100),
+				l3VNI("good-l3-vni", "vrfA", 100),
 			},
 			l3VPNs: []v1alpha1.L3VPN{
-				l3VPN("bad-l3-vpn", "vrfB", 101),
+				l3VPN("bad-l3-vpn", "vrfA", 101),
+			},
+			l2VNIs: []v1alpha1.L2VNI{
+				l2VNI("good-l2", l3vniRoutingDomain("good-l3-vni"), 200),
+			},
+			expectedFailures: []v1alpha1.FailedResource{
+				{Kind: openpeerrors.KindL3VPN, Name: "bad-l3-vpn", Reason: v1alpha1.FailedResourceReasonValidationFailed,
+					Message: `conflict with L3VNI "/good-l3-vni" detected in VRF "vrfA"`},
+			},
+			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
+				L3VNIs: []v1alpha1.L3VNI{
+					l3VNI("good-l3-vni", "vrfA", 100),
+				},
+				L2VNIs: []v1alpha1.L2VNI{
+					l2VNI("good-l2", l3vniRoutingDomain("good-l3-vni"), 200),
+				},
+			},
+		},
+		{
+			name:      "L3VPN with L3VNI in same VRF reports failure but reconciles other resources (L2VNI ref: L3VPN)",
+			underlays: srv6Underlays(),
+			l3VNIs: []v1alpha1.L3VNI{
+				l3VNI("good-l3-vni", "vrfA", 100),
+			},
+			l3VPNs: []v1alpha1.L3VPN{
+				l3VPN("bad-l3-vpn", "vrfA", 101),
+			},
+			l2VNIs: []v1alpha1.L2VNI{
+				l2VNI("bad-l2", l3vpnRoutingDomain("bad-l3-vpn"), 200),
+			},
+			expectedFailures: []v1alpha1.FailedResource{
+				{Kind: openpeerrors.KindL3VPN, Name: "bad-l3-vpn", Reason: v1alpha1.FailedResourceReasonValidationFailed,
+					Message: `conflict with L3VNI "/good-l3-vni" detected in VRF "vrfA"`},
+				{Kind: openpeerrors.KindL2VNI, Name: "bad-l2", Reason: v1alpha1.FailedResourceReasonDependencyFailed,
+					Message: `referenced L3VPN "bad-l3-vpn" not found`},
+			},
+			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
+				L3VNIs: []v1alpha1.L3VNI{
+					l3VNI("good-l3-vni", "vrfA", 100),
+				},
+				L2VNIs: []v1alpha1.L2VNI{},
+			},
+		},
+		{
+			name:      "L3VPN with L3VNI in different VRFs succeeds",
+			underlays: srv6Underlays(),
+			l3VNIs: []v1alpha1.L3VNI{
+				l3VNI("good-vni", "vrfA", 100),
+			},
+			l3VPNs: []v1alpha1.L3VPN{
+				l3VPN("good-vpn", "vrfB", 101),
 			},
 			l2VNIs: []v1alpha1.L2VNI{
 				l2VNI("good-l2", nil, 200),
 			},
-			expectedFailures: []v1alpha1.FailedResource{
-				{Kind: openpeerrors.KindL3VNI, Name: "bad-l3-vni", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "cannot specify L3VNI resources and L3VPN resources at the same time"},
-				{Kind: openpeerrors.KindL3VPN, Name: "bad-l3-vpn", Reason: v1alpha1.FailedResourceReasonValidationFailed,
-					Message: "cannot specify L3VPN resources and L3VNI resources at the same time"},
-			},
 			wantConfig: conversion.APIConfigData{
+				Underlays: srv6Underlays(),
+				L3VNIs: []v1alpha1.L3VNI{
+					l3VNI("good-vni", "vrfA", 100),
+				},
+				L3VPNs: []v1alpha1.L3VPN{
+					l3VPN("good-vpn", "vrfB", 101),
+				},
 				L2VNIs: []v1alpha1.L2VNI{
 					l2VNI("good-l2", nil, 200),
 				},
@@ -454,9 +508,9 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l3VNI("bad-l3", "vrfBad", 200),
 			},
 			l2VNIs: []v1alpha1.L2VNI{
-				l2VNIWithGateway("good-l2", "vrfGood", 300, []string{"10.0.1.1/24"}),
-				l2VNIWithGateway("bad-l2-1", "vrfBad", 400, []string{"10.0.2.1/24"}),
-				l2VNIWithGateway("bad-l2-2", "vrfBad", 500, []string{"10.0.2.100/24"}),
+				l2VNIWithGateway("good-l2", l3vniRoutingDomain("good-l3"), 300, []string{"10.0.1.1/24"}),
+				l2VNIWithGateway("bad-l2-1", l3vniRoutingDomain("bad-l3"), 400, []string{"10.0.2.1/24"}),
+				l2VNIWithGateway("bad-l2-2", l3vniRoutingDomain("bad-l3"), 500, []string{"10.0.2.100/24"}),
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VNI, Name: "bad-l3", Reason: v1alpha1.FailedResourceReasonValidationFailed,
@@ -471,7 +525,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					l3VNI("good-l3", "vrfGood", 100),
 				},
 				L2VNIs: []v1alpha1.L2VNI{
-					l2VNIWithGateway("good-l2", "vrfGood", 300, []string{"10.0.1.1/24"}),
+					l2VNIWithGateway("good-l2", l3vniRoutingDomain("good-l3"), 300, []string{"10.0.1.1/24"}),
 				},
 			},
 		},
@@ -483,9 +537,9 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 				l3VPN("bad-l3", "vrfBad", 200),
 			},
 			l2VNIs: []v1alpha1.L2VNI{
-				l2VNIWithGateway("good-l2", "vrfGood", 300, []string{"10.0.1.1/24"}),
-				l2VNIWithGateway("bad-l2-1", "vrfBad", 400, []string{"10.0.2.1/24"}),
-				l2VNIWithGateway("bad-l2-2", "vrfBad", 500, []string{"10.0.2.100/24"}),
+				l2VNIWithGateway("good-l2", l3vpnRoutingDomain("good-l3"), 300, []string{"10.0.1.1/24"}),
+				l2VNIWithGateway("bad-l2-1", l3vpnRoutingDomain("bad-l3"), 400, []string{"10.0.2.1/24"}),
+				l2VNIWithGateway("bad-l2-2", l3vpnRoutingDomain("bad-l3"), 500, []string{"10.0.2.100/24"}),
 			},
 			expectedFailures: []v1alpha1.FailedResource{
 				{Kind: openpeerrors.KindL3VPN, Name: "bad-l3", Reason: v1alpha1.FailedResourceReasonValidationFailed,
@@ -501,7 +555,7 @@ func TestReconcilePerResourceErrors(t *testing.T) {
 					l3VPN("good-l3", "vrfGood", 100),
 				},
 				L2VNIs: []v1alpha1.L2VNI{
-					l2VNIWithGateway("good-l2", "vrfGood", 300, []string{"10.0.1.1/24"}),
+					l2VNIWithGateway("good-l2", l3vpnRoutingDomain("good-l3"), 300, []string{"10.0.1.1/24"}),
 				},
 			},
 		},
@@ -557,6 +611,62 @@ func TestReconcileFrrReloadFailure(t *testing.T) {
 	}
 }
 
+// recordingDatapathConfigurator appends to a shared list every time the datapath
+// is configured, so that tests can assert the order of the reconcile steps.
+type recordingDatapathConfigurator struct {
+	steps *[]string
+}
+
+func (r *recordingDatapathConfigurator) Configure(_ context.Context, _ interfacesConfiguration) error {
+	*r.steps = append(*r.steps, "datapath")
+	return nil
+}
+
+func (r *recordingDatapathConfigurator) Validate(_ conversion.APIConfigData) error {
+	return nil
+}
+
+// TestReconcileAppliesFRRConfigBeforeDatapath pins the ordering between the FRR
+// configuration and the datapath. The kernel objects must only be created once FRR
+// already references them: bgpd handles ZEBRA_VNI_ADD in bgp_evpn_local_vni_add(),
+// which dereferences bgp_get_evpn() without a NULL check, so a VXLAN interface
+// created while FRR has no EVPN instance crashes bgpd.
+// See https://github.com/FRRouting/frr/issues/22851.
+func TestReconcileAppliesFRRConfigBeforeDatapath(t *testing.T) {
+	var steps []string
+	recordingConfigureFRR := func(_ context.Context, _ frrConfigData) error {
+		steps = append(steps, "frr")
+		return nil
+	}
+
+	reconcileErr := Reconcile(context.Background(), conversion.APIConfigData{}, 0, "",
+		"", "", noopUpdater, &recordingDatapathConfigurator{steps: &steps}, recordingConfigureFRR)
+	if reconcileErr != nil {
+		t.Fatalf("unexpected reconcile error: %v", reconcileErr)
+	}
+
+	want := []string{"frr", "datapath"}
+	if diff := cmp.Diff(steps, want); diff != "" {
+		t.Errorf("reconcile steps out of order (-got, +want):\n%s", diff)
+	}
+}
+
+// TestReconcileSkipsDatapathOnFrrReloadFailure ensures no kernel object is created
+// when FRR could not be configured, so that the datapath never gets ahead of FRR.
+func TestReconcileSkipsDatapathOnFrrReloadFailure(t *testing.T) {
+	var steps []string
+
+	reconcileErr := Reconcile(context.Background(), conversion.APIConfigData{}, 0, "",
+		"", "", failingUpdater, &recordingDatapathConfigurator{steps: &steps}, configureFRR)
+	if reconcileErr == nil {
+		t.Fatal("expected error from FRR reload failure")
+	}
+
+	if len(steps) != 0 {
+		t.Errorf("expected the datapath not to be configured, got steps: %v", steps)
+	}
+}
+
 func l3VNI(name, vrf string, vni int32) v1alpha1.L3VNI {
 	return v1alpha1.L3VNI{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -575,10 +685,27 @@ func l3VPN(name, vrf string, rdAssignedNumber int32) v1alpha1.L3VPN {
 	}
 }
 
-func l2VNI(name string, vrf *string, vni int32) v1alpha1.L2VNI {
+func l3vniRoutingDomain(name string) *v1alpha1.RoutingDomain {
+	return &v1alpha1.RoutingDomain{
+		Type:  v1alpha1.RoutingDomainTypeL3VNI,
+		L3VNI: &v1alpha1.L3VNIReference{Name: name},
+	}
+}
+
+func l3vpnRoutingDomain(name string) *v1alpha1.RoutingDomain {
+	return &v1alpha1.RoutingDomain{
+		Type:  v1alpha1.RoutingDomainTypeL3VPN,
+		L3VPN: &v1alpha1.L3VPNReference{Name: name},
+	}
+}
+
+func l2VNI(name string, rd *v1alpha1.RoutingDomain, vni int32) v1alpha1.L2VNI {
 	return v1alpha1.L2VNI{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.L2VNISpec{VRF: vrf, VNI: vni},
+		Spec: v1alpha1.L2VNISpec{
+			VNI:           vni,
+			RoutingDomain: rd,
+		},
 	}
 }
 
@@ -605,13 +732,8 @@ func srv6Underlays() []v1alpha1.Underlay {
 	}}
 }
 
-func l2VNIWithGateway(name, vrf string, vni int32, gatewayIPs []string) v1alpha1.L2VNI {
-	return v1alpha1.L2VNI{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.L2VNISpec{
-			VRF:          new(vrf),
-			VNI:          vni,
-			L2GatewayIPs: gatewayIPs,
-		},
-	}
+func l2VNIWithGateway(name string, rd *v1alpha1.RoutingDomain, vni int32, gatewayIPs []string) v1alpha1.L2VNI {
+	l2 := l2VNI(name, rd, vni)
+	l2.Spec.GatewayIPs = gatewayIPs
+	return l2
 }

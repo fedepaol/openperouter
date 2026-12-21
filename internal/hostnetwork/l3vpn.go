@@ -17,6 +17,8 @@ const (
 	// SRv6Overhead is the number of bytes added by SRv6 encapsulation (outer IPv6 header + SRH)
 	// 40 bytes IPv6 header + 24 bytes for the SRH.
 	SRv6Overhead = 64
+	// SRv6OverheadEncapReduced is the number of bytes added by SRv6 reduced encapsulation: 40 bytes for the IPv6 header.
+	SRv6OverheadEncapReduced = 40
 )
 
 type L3VPNParams struct {
@@ -25,6 +27,7 @@ type L3VPNParams struct {
 	VRF              string   `json:"vrf"`
 	TargetNS         string   `json:"targetns"`
 	RDAssignedNumber int32    `json:"rdassignednumber"`
+	TunnelOverhead   int      `json:"tunneloverhead"`
 }
 
 // SetupL3VPN sets up a Layer 3 VPN in the target namespace.
@@ -50,7 +53,7 @@ func SetupL3VPN(ctx context.Context, params L3VPNParams) error {
 		params.TargetNS,
 		params.LinkIPs,
 		params.VRF,
-		SRv6Overhead); err != nil {
+		params.TunnelOverhead); err != nil {
 		return fmt.Errorf("SetupL3VPN: failed to setup host veth pair: %w", err)
 	}
 	return nil
@@ -73,8 +76,7 @@ func setupL3VPN(ctx context.Context, params L3VPNParams) error {
 
 	return netnamespace.In(ns, func() error {
 		slog.DebugContext(ctx, "setting up vrf", "vrf", params.VRF)
-		_, err := setupVRF(params.VRF, srv6VRF)
-		return err
+		return setupVRF(params.VRF, srv6VRF)
 	})
 }
 
@@ -96,7 +98,10 @@ func RemoveNonConfiguredL3VPNs(targetNS string, params []L3VPNParams) error {
 
 	hostLinks, err := netlink.LinkList()
 	if err != nil {
-		return fmt.Errorf("remove non configured l3vpns: failed to list links: %w", err)
+		return fmt.Errorf("RemoveNonConfiguredL3VPNs: failed to list links: %w", err)
 	}
-	return errors.Join(removeHostSideVeths(hostLinks, HostVethPrefix+SRv6Infix, rdAssignedNumbers)...)
+	if err := errors.Join(removeHostSideVeths(hostLinks, HostVethPrefix+SRv6Infix, rdAssignedNumbers)...); err != nil {
+		return fmt.Errorf("RemoveNonConfiguredL3VPNs: failed to remove veths: %w", err)
+	}
+	return nil
 }

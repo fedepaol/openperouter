@@ -80,7 +80,7 @@ OpenPERouter automatically creates:
 #### IP Allocation Strategy
 
 The IP addresses for the veth pair are allocated from the configured
-`localcidr` for each L3VPN:
+`localCIDR` for each L3VPN:
 
 - **Router side**: Always gets the first IP in the CIDR
   (e.g., `192.169.11.0`)
@@ -122,7 +122,8 @@ Traffic destined for networks learned via SRv6 L3VPN follows this path:
 1. **Host Routing**: Traffic is redirected to the veth interface
    corresponding to the L3VPN
 2. **Encapsulation**: OpenPERouter encapsulates the traffic using SRv6 with
-   the appropriate SID
+   the appropriate SID. The encapsulation mode (`H.Encaps` or
+   `H.Encaps.Red`) is determined by the Underlay's `encapBehavior` setting
 3. **Fabric Routing**: The fabric routes the IPv6-encapsulated packets to
    the destination PE using IS-IS
 4. **Delivery**: The destination PE decapsulates and delivers the traffic
@@ -145,12 +146,6 @@ While L3VPNs use SRv6 for routed domains, L2VNIs use EVPN/VXLAN for
 East/West Layer 2 traffic. L2 frames are encapsulated in VXLAN with EVPN as
 the control plane for MAC/IP advertisement, even when the broader L3 domain
 uses SRv6.
-
-> **Note**: `l2GatewayIPs` is not supported when using L3VPN (SRv6).
-> L2VNIs with L3VPN provide Layer 2 pod-to-pod connectivity only.
-> For Layer 3 connectivity to external hosts, use the L3VPN path via the
-> pod's primary interface (eth0). The `l2GatewayIPs` field is only
-> available when using L3VNI (EVPN/VXLAN).
 
 For each Layer 2 VNI, OpenPERouter automatically:
 

@@ -28,6 +28,12 @@ const (
 	passiveInterface     = "passive"
 )
 
+var (
+	// BGPListenLimit is the global BGP Listen Limit configured
+	// at startup
+	BGPListenLimit uint16
+)
+
 var locatorFormats = map[string]frr.SRV6Locator{
 	"usid-f3216": {
 		BlockLen: 32,
@@ -47,6 +53,27 @@ type L3VNIOption func(*frr.L3VNIConfig) error
 
 func WithGatewayIPs(cidrs []string) L3VNIOption {
 	return func(cfg *frr.L3VNIConfig) error {
+		for _, cidr := range cidrs {
+			_, ipnet, err := net.ParseCIDR(cidr)
+			if err != nil {
+				return fmt.Errorf("failed to parse L2 gateway CIDR %s: %w", cidr, err)
+			}
+			prefix := ipnet.String()
+			if ipfamily.ForCIDR(ipnet) == ipfamily.IPv4 {
+				cfg.ToAdvertiseIPv4 = append(cfg.ToAdvertiseIPv4, prefix)
+			}
+			if ipfamily.ForCIDR(ipnet) == ipfamily.IPv6 {
+				cfg.ToAdvertiseIPv6 = append(cfg.ToAdvertiseIPv6, prefix)
+			}
+		}
+		return nil
+	}
+}
+
+type L3VPNOption func(*frr.L3VPNConfig) error
+
+func L3VPNWithGatewayIPs(cidrs []string) L3VPNOption {
+	return func(cfg *frr.L3VPNConfig) error {
 		for _, cidr := range cidrs {
 			_, ipnet, err := net.ParseCIDR(cidr)
 			if err != nil {
@@ -114,6 +141,7 @@ func APItoFRR(config APIConfigData, nodeIndex int, logLevel string) (frr.Config,
 		config.L3VPNs,
 		config.L3Passthrough,
 		underlay.Spec.TunnelEndpoint,
+		config.Passwords,
 	)
 	if err != nil {
 		return frr.Config{}, err
@@ -126,11 +154,25 @@ func APItoFRR(config APIConfigData, nodeIndex int, logLevel string) (frr.Config,
 		TunnelEndpoint: tunnelEndpoint,
 		ISIS:           underlayConfigISIS,
 		SegmentRouting: underlayConfigSegmentRouting,
+		RouteReflector: routeReflectorToFRR(underlay.Spec.RouteReflector),
+		ListenLimit:    BGPListenLimit,
 	}
 
 	applyGracefulRestart(&underlayConfig, underlay.Spec.GracefulRestart)
 
-	vniConfigs, err := vniConfigsToFRR(config.L3VNIs, config.L2VNIs, routerID, underlay.Spec.ASN, nodeIndex)
+	vrfMap := createVRFMap(config.L3VNIs, config.L3VPNs)
+	vrfsWithL2Gateway, err := vrfsWithL2Gateways(config.L2VNIs, vrfMap)
+	if err != nil {
+		return frr.Config{}, err
+	}
+
+	vniConfigs, err := vniConfigsToFRR(
+		config.L3VNIs,
+		routerID,
+		underlay.Spec.ASN,
+		nodeIndex,
+		vrfsWithL2Gateway,
+	)
 	if err != nil {
 		return frr.Config{}, err
 	}
@@ -140,7 +182,13 @@ func APItoFRR(config APIConfigData, nodeIndex int, logLevel string) (frr.Config,
 		return frr.Config{}, fmt.Errorf("failed to translate passthrough to frr: %w", err)
 	}
 
-	vpnConfigs, err := l3vpnConfigsToFRR(config.L3VPNs, routerID, underlay.Spec.ASN, nodeIndex)
+	vpnConfigs, err := l3vpnConfigsToFRR(
+		config.L3VPNs,
+		routerID,
+		underlay.Spec.ASN,
+		nodeIndex,
+		vrfsWithL2Gateway,
+	)
 	if err != nil {
 		return frr.Config{}, err
 	}
@@ -159,6 +207,7 @@ func APItoFRR(config APIConfigData, nodeIndex int, logLevel string) (frr.Config,
 func neighborsToFRR(apiNeighbors []v1alpha1.Neighbor, segmentRouting *frr.UnderlaySegmentRouting,
 	l2vnis []v1alpha1.L2VNI, l3vnis []v1alpha1.L3VNI, l3vpns []v1alpha1.L3VPN, l3passthroughs []v1alpha1.L3Passthrough,
 	tunnelEndpoint *v1alpha1.TunnelEndpointConfig,
+	passwords map[string]string,
 ) ([]frr.NeighborConfig, error) {
 	neighbors := make([]frr.NeighborConfig, 0, len(apiNeighbors))
 	for _, n := range apiNeighbors {
@@ -170,9 +219,10 @@ func neighborsToFRR(apiNeighbors []v1alpha1.Neighbor, segmentRouting *frr.Underl
 			l3passthroughs,
 			tunnelEndpoint,
 			segmentRouting,
+			passwords[NeighborID(n)],
 		)
 		if err != nil {
-			return nil, fmt.Errorf("failed to translate underlay neighbor %s to frr, err: %w", neighborID(n), err)
+			return nil, fmt.Errorf("failed to translate underlay neighbor %s to frr, err: %w", NeighborID(n), err)
 		}
 		neighbors = append(neighbors, *frrNeigh)
 	}
@@ -202,6 +252,22 @@ func applyGracefulRestart(config *frr.UnderlayConfig, gr *v1alpha1.GracefulResta
 		if config.Neighbors[i].ConnectTime == nil {
 			config.Neighbors[i].ConnectTime = new(grConnectRetrySeconds)
 		}
+	}
+}
+
+// defaultClusterID mirrors the CRD schema default of
+// UnderlaySpec.routeReflector.clusterID for configurations that bypass
+// schema defaulting (e.g. static files).
+const defaultClusterID = "192.0.2.1"
+
+// routeReflectorToFRR read the API router reflector cluster ID and generate
+// FRR config with it
+func routeReflectorToFRR(rr *v1alpha1.RouteReflectorConfig) *frr.RouteReflector {
+	if rr == nil {
+		return nil
+	}
+	return &frr.RouteReflector{
+		ClusterID: ptr.Deref(rr.ClusterID, defaultClusterID),
 	}
 }
 
@@ -236,17 +302,16 @@ func tunnelEndpointToFRR(tunnelEndpointConfig *v1alpha1.TunnelEndpointConfig, no
 
 func vniConfigsToFRR(
 	l3vnis []v1alpha1.L3VNI,
-	l2vnis []v1alpha1.L2VNI,
 	routerID string,
 	underlayASN int64,
 	nodeIndex int,
+	vrfsWithL2Gateway map[string][]string,
 ) ([]frr.L3VNIConfig, error) {
-	vrfsWithL2Gateway := vrfsWithL2Gateways(l2vnis)
 	configs := []frr.L3VNIConfig{}
 	for _, vni := range l3vnis {
 		var opts []L3VNIOption
 		if gatewayCIDRs, ok := vrfsWithL2Gateway[vni.Spec.VRF]; ok {
-			opts = append(opts, WithGatewayIPs(gatewayCIDRs))
+			opts = []L3VNIOption{WithGatewayIPs(gatewayCIDRs)}
 		}
 		frrVNI, err := l3vniToFRR(vni, routerID, underlayASN, nodeIndex, opts...)
 		if err != nil {
@@ -285,9 +350,15 @@ func underlaySegmentRoutingToFRR(srv6Config *v1alpha1.SRV6Config, nodeIndex int,
 		return nil, fmt.Errorf("could not parse tunnel endpoint IPv6CIDR, %w", err)
 	}
 
+	encapBehavior := frr.HEncaps
+	if srv6Config.EncapBehavior != nil && *srv6Config.EncapBehavior == v1alpha1.HEncapsRed {
+		encapBehavior = frr.HEncapsRed
+	}
+
 	return &frr.UnderlaySegmentRouting{
 		SourceAddress: ip.String(),
 		Locator:       locator,
+		EncapBehavior: encapBehavior,
 	}, nil
 }
 
@@ -403,11 +474,14 @@ func passthroughToFRR(l3Passthroughs []v1alpha1.L3Passthrough, nodeIndex int) (*
 		return nil, fmt.Errorf("could not parse passthrough HostSession, err: %w", err)
 	}
 
+	const passthroughConnectRetrySeconds = int64(5)
+
 	if vethIPs.Ipv4.HostSide.IP != nil {
 		res.LocalNeighborV4 = &frr.NeighborConfig{
-			ASN:  asn,
-			Addr: vethIPs.Ipv4.HostSide.IP.String(),
-			ID:   vethIPs.Ipv4.HostSide.IP.String(),
+			ASN:         asn,
+			Addr:        vethIPs.Ipv4.HostSide.IP.String(),
+			ID:          vethIPs.Ipv4.HostSide.IP.String(),
+			ConnectTime: new(passthroughConnectRetrySeconds),
 		}
 		ipnet := net.IPNet{
 			IP:   vethIPs.Ipv4.HostSide.IP,
@@ -418,9 +492,10 @@ func passthroughToFRR(l3Passthroughs []v1alpha1.L3Passthrough, nodeIndex int) (*
 	}
 	if vethIPs.Ipv6.HostSide.IP != nil {
 		res.LocalNeighborV6 = &frr.NeighborConfig{
-			ASN:  asn,
-			Addr: vethIPs.Ipv6.HostSide.IP.String(),
-			ID:   vethIPs.Ipv6.HostSide.IP.String(),
+			ASN:         asn,
+			Addr:        vethIPs.Ipv6.HostSide.IP.String(),
+			ID:          vethIPs.Ipv6.HostSide.IP.String(),
+			ConnectTime: new(passthroughConnectRetrySeconds),
 		}
 
 		ipnet := net.IPNet{
@@ -507,10 +582,20 @@ func l3vniToFRR(vni v1alpha1.L3VNI, routerID string, underlayASN int64, nodeInde
 	return configs, nil
 }
 
-func l3vpnConfigsToFRR(l3VPNs []v1alpha1.L3VPN, routerID string, asn int64, nodeIndex int) ([]frr.L3VPNConfig, error) {
+func l3vpnConfigsToFRR(
+	l3VPNs []v1alpha1.L3VPN,
+	routerID string,
+	asn int64,
+	nodeIndex int,
+	vrfsWithL2Gateway map[string][]string,
+) ([]frr.L3VPNConfig, error) {
 	vpnConfigs := []frr.L3VPNConfig{}
 	for _, vpn := range l3VPNs {
-		frrVNI, err := l3vpnToFRR(vpn, routerID, asn, nodeIndex)
+		var opts []L3VPNOption
+		if gatewayCIDRs, ok := vrfsWithL2Gateway[vpn.Spec.VRF]; ok {
+			opts = []L3VPNOption{L3VPNWithGatewayIPs(gatewayCIDRs)}
+		}
+		frrVNI, err := l3vpnToFRR(vpn, routerID, asn, nodeIndex, opts...)
 		if err != nil {
 			return []frr.L3VPNConfig{}, fmt.Errorf("failed to translate l3vpn to frr: %w, vni %v", err, vpn)
 		}
@@ -524,7 +609,13 @@ func l3vpnConfigsToFRR(l3VPNs []v1alpha1.L3VPN, routerID string, asn int64, node
 // Otherwise, it derives veth IPs from the HostSession's local CIDR pool for the given node index
 // and creates a config per IP family (IPv4/IPv6), each with a local neighbor and the corresponding prefixes to
 // advertise.
-func l3vpnToFRR(vpn v1alpha1.L3VPN, routerID string, underlayASN int64, nodeIndex int) ([]frr.L3VPNConfig, error) {
+func l3vpnToFRR(
+	vpn v1alpha1.L3VPN,
+	routerID string,
+	underlayASN int64,
+	nodeIndex int,
+	opts ...L3VPNOption,
+) ([]frr.L3VPNConfig, error) {
 	// importRTs cannot be auto-derived. Unfortunately, FRR does not support wildcard notation, e.g. *:200. And
 	// using 0, e.g. 0:200, imports the route target verbatim.
 	if len(vpn.Spec.ImportRTs) < 1 {
@@ -538,17 +629,20 @@ func l3vpnToFRR(vpn v1alpha1.L3VPN, routerID string, underlayASN int64, nodeInde
 	}
 
 	if vpn.Spec.HostSession == nil { // no neighbor, just the vni / vrf
-		conf := []frr.L3VPNConfig{
-			{
-				ASN:                underlayASN, // Since there is no session, the ASN is arbitrary
-				VRF:                vpn.Spec.VRF,
-				RouterID:           routerID,
-				ExportRTs:          exportRTs,
-				ImportRTs:          importRTs,
-				RouteDistinguisher: routeDistinguisher(routerID, vpn.Spec.RDAssignedNumber),
-			},
+		cfg := frr.L3VPNConfig{
+			ASN:                underlayASN, // Since there is no session, the ASN is arbitrary
+			VRF:                vpn.Spec.VRF,
+			RouterID:           routerID,
+			ExportRTs:          exportRTs,
+			ImportRTs:          importRTs,
+			RouteDistinguisher: routeDistinguisher(routerID, vpn.Spec.RDAssignedNumber),
 		}
-		return conf, nil
+		for _, opt := range opts {
+			if err := opt(&cfg); err != nil {
+				return nil, err
+			}
+		}
+		return []frr.L3VPNConfig{cfg}, nil
 	}
 
 	hostASN, err := frr.NewPeerASN(vpn.Spec.HostSession.HostASN, vpn.Spec.HostSession.HostType)
@@ -590,7 +684,13 @@ func l3vpnToFRR(vpn v1alpha1.L3VPN, routerID string, underlayASN int64, nodeInde
 			ToAdvertiseIPv6: toAdvertiseIPv6,
 		})
 	}
-
+	for i := range configs {
+		for _, opt := range opts {
+			if err := opt(&configs[i]); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return configs, nil
 }
 
@@ -640,13 +740,14 @@ func neighborToFRR(n v1alpha1.Neighbor,
 	l3passthroughs []v1alpha1.L3Passthrough,
 	tunnelEndpoint *v1alpha1.TunnelEndpointConfig,
 	segmentRouting *frr.UnderlaySegmentRouting,
+	password string,
 ) (*frr.NeighborConfig, error) {
 	asn, err := frr.NewPeerASN(n.ASN, n.Type)
 	if err != nil {
-		return nil, fmt.Errorf("neighbor %s: could not parse ASN configuration, err: %w", neighborID(n), err)
+		return nil, fmt.Errorf("neighbor %s: could not parse ASN configuration, err: %w", NeighborID(n), err)
 	}
 
-	neighName := neighborName(asn, neighborID(n))
+	neighName := neighborName(asn, NeighborID(n))
 
 	var nlps []networklayerprotocol.NLP
 	if len(n.AddressFamilies) == 0 {
@@ -663,14 +764,18 @@ func neighborToFRR(n v1alpha1.Neighbor,
 		updateSource = segmentRouting.SourceAddress
 	}
 
+	ebgpMultiHop, ebgpMultiHopTTL := ebgpMultiHopForNeighbor(n)
+
 	res := &frr.NeighborConfig{
 		Name:                  neighName,
 		ASN:                   asn,
 		Addr:                  ptr.Deref(n.Address, ""),
 		Interface:             ptr.Deref(n.Interface, ""),
+		ListenRange:           ptr.Deref(n.ListenRange, ""),
 		Port:                  n.Port,
-		EBGPMultiHop:          ptr.Deref(n.EBGPMultiHop, false),
-		Password:              ptr.Deref(n.Password, ""),
+		EBGPMultiHop:          ebgpMultiHop,
+		EBGPMultiHopTTL:       ebgpMultiHopTTL,
+		Password:              password,
 		UpdateSource:          updateSource,
 		NetworkLayerProtocols: nlps,
 	}
@@ -719,11 +824,17 @@ func neighborNeedsUpdateSource(sr *frr.UnderlaySegmentRouting, nlps []networklay
 }
 
 func validateNeighborConfig(res *frr.NeighborConfig) error {
-	if res.Addr == "" && res.Interface == "" {
-		return fmt.Errorf("either a neighbor Address or an Interface must be configured")
+	if res.Addr == "" && res.Interface == "" && res.ListenRange == "" {
+		return fmt.Errorf("either a neighbor Address, Interface or ListenRange must be configured")
 	}
 	if res.Addr != "" && res.Interface != "" {
-		return fmt.Errorf("neighbor Address and neighbor Interface are mutually exclusive")
+		return fmt.Errorf("address and interface are mutually exclusive, only one of neighbor Address, Interface or ListenRange can be configured")
+	}
+	if res.Addr != "" && res.ListenRange != "" {
+		return fmt.Errorf("address and listenRange are mutually exclusive, only one of neighbor Address, Interface or ListenRange can be configured")
+	}
+	if res.Interface != "" && res.ListenRange != "" {
+		return fmt.Errorf("interface and listenRange are mutually exclusive, only one of neighbor Address, Interface or ListenRange can be configured")
 	}
 	return nil
 }
@@ -731,6 +842,10 @@ func validateNeighborConfig(res *frr.NeighborConfig) error {
 func setIDForNeighbor(res *frr.NeighborConfig) {
 	if res.Addr != "" {
 		res.ID = res.Addr
+		return
+	}
+	if res.ListenRange != "" {
+		res.ID = res.ListenRange
 		return
 	}
 	res.ID = res.Interface
@@ -744,9 +859,9 @@ func setExtendedNexthopForNeighbor(res *frr.NeighborConfig) error {
 		return nil
 	}
 
-	neighborFamily, err := ipfamily.ForAddresses(res.Addr)
+	neighborFamily, err := neighborSessionIPFamily(res)
 	if err != nil {
-		return fmt.Errorf("failed to find ipfamily for %s, %w", res.Addr, err)
+		return err
 	}
 	if neighborFamily == ipfamily.IPv4 {
 		return nil
@@ -762,41 +877,62 @@ func setExtendedNexthopForNeighbor(res *frr.NeighborConfig) error {
 	return nil
 }
 
-// nlpsForNeighbor converts a neighbor's API neighbor IP families to internal representations.
+// neighborSessionIPFamily returns the IP family of the neighbor session
+// endpoint: the address for explicit neighbors, the listen range CIDR for
+// dynamic ones.
+func neighborSessionIPFamily(neigh *frr.NeighborConfig) (ipfamily.Family, error) {
+	if neigh.ListenRange == "" {
+		family, err := ipfamily.ForAddresses(neigh.Addr)
+		if err != nil {
+			return ipfamily.Unknown, fmt.Errorf("failed to find ipfamily for %s, %w", neigh.Addr, err)
+		}
+		return family, nil
+	}
+	family, err := ipfamily.ForCIDRStrings(neigh.ListenRange)
+	if err != nil {
+		return ipfamily.Unknown, fmt.Errorf("failed to find ipfamily for %s, %w", neigh.ListenRange, err)
+	}
+	return family, nil
+}
+
+// nlpsForNeighbor converts a neighbor's API address families to the internal
+// network layer protocol list.
 func nlpsForNeighbor(n v1alpha1.Neighbor) ([]networklayerprotocol.NLP, error) {
 	nlps := make([]networklayerprotocol.NLP, 0, len(n.AddressFamilies))
 	for _, af := range n.AddressFamilies {
+		var nlp networklayerprotocol.NLP
 		switch af.Type {
 		case "ipv4unicast":
-			nlps = append(nlps, networklayerprotocol.NLP{
-				AFI:  networklayerprotocol.IPv4,
-				SAFI: networklayerprotocol.Unicast,
-			})
+			nlp = networklayerprotocol.NLP{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.Unicast}
 		case "ipv6unicast":
-			nlps = append(nlps, networklayerprotocol.NLP{
-				AFI:  networklayerprotocol.IPv6,
-				SAFI: networklayerprotocol.Unicast,
-			})
+			nlp = networklayerprotocol.NLP{AFI: networklayerprotocol.IPv6, SAFI: networklayerprotocol.Unicast}
 		case "evpn":
-			nlps = append(nlps, networklayerprotocol.NLP{
-				AFI:  networklayerprotocol.L2VPN,
-				SAFI: networklayerprotocol.EVPN,
-			})
+			nlp = networklayerprotocol.NLP{AFI: networklayerprotocol.L2VPN, SAFI: networklayerprotocol.EVPN}
 		case "ipv4vpn":
-			nlps = append(nlps, networklayerprotocol.NLP{
-				AFI:  networklayerprotocol.IPv4,
-				SAFI: networklayerprotocol.VPN,
-			})
+			nlp = networklayerprotocol.NLP{AFI: networklayerprotocol.IPv4, SAFI: networklayerprotocol.VPN}
 		case "ipv6vpn":
-			nlps = append(nlps, networklayerprotocol.NLP{
-				AFI:  networklayerprotocol.IPv6,
-				SAFI: networklayerprotocol.VPN,
-			})
+			nlp = networklayerprotocol.NLP{AFI: networklayerprotocol.IPv6, SAFI: networklayerprotocol.VPN}
 		default:
 			return nil, fmt.Errorf("unsupported address family type %q", af.Type)
 		}
+		if addressFamilyProperty(af.Properties, v1alpha1.AddressFamilyPropertyRouteReflectorClient) != nil {
+			nlp.Properties.RouteReflectorClient = true
+		}
+		nlps = append(nlps, nlp)
 	}
 	return nlps, nil
+}
+
+// addressFamilyProperty returns the property matching propertyType
+// from the list, or nil when absent.
+func addressFamilyProperty(properties []v1alpha1.AddressFamilyProperty,
+	propertyType v1alpha1.AddressFamilyPropertyType) *v1alpha1.AddressFamilyProperty {
+	for i := range properties {
+		if properties[i].Type == propertyType {
+			return &properties[i]
+		}
+	}
+	return nil
 }
 
 // defaultNLPsForNeighbor parses a neighbor, l2vnis, l3vnis, l3vpns and l3passthroughs, tunnelEndpoint and chooses sane
@@ -827,16 +963,11 @@ func defaultNLPsForNeighbor(n v1alpha1.Neighbor,
 	addIPv4VPN := false
 	addIPv6VPN := false
 
-	intf := ptr.Deref(n.Interface, "")
-	addr := ptr.Deref(n.Address, "")
-	address := net.ParseIP(addr)
-	if intf == "" && address == nil {
-		return nil, fmt.Errorf("either Interface or valid IP Address must be set to determine default, "+
-			"interface: %s, address: %s", intf, addr)
+	if err := validateNeighbor(n); err != nil {
+		return nil, err
 	}
-	isIPv6Neighbor := intf == "" && ipfamily.ForAddress(address) == ipfamily.IPv6
 
-	if isIPv6Neighbor {
+	if defaultAddressFamilyForNeighbor(n) == ipfamily.IPv6 {
 		addIPv6Unicast = true
 	} else {
 		addIPv4Unicast = true
@@ -867,7 +998,7 @@ func defaultNLPsForNeighbor(n v1alpha1.Neighbor,
 		}
 	}
 
-	if isIPv6Neighbor && len(l3vpns) > 0 {
+	if defaultAddressFamilyForNeighbor(n) == ipfamily.IPv6 && len(l3vpns) > 0 {
 		addIPv4VPN = true
 		addIPv6VPN = true
 	}
@@ -921,24 +1052,47 @@ func bfdProfileForNeighbor(n v1alpha1.Neighbor) *frr.BFDProfile {
 		ReceiveInterval:  n.BFD.ReceiveInterval,
 		TransmitInterval: n.BFD.TransmitInterval,
 		DetectMultiplier: n.BFD.DetectMultiplier,
-		EchoInterval:     n.BFD.EchoInterval,
-		EchoMode:         ptr.Deref(n.BFD.EchoMode, false),
-		PassiveMode:      ptr.Deref(n.BFD.PassiveMode, false),
+		PassiveMode:      ptr.Deref(n.BFD.SessionMode, v1alpha1.BFDSessionModeActive) == v1alpha1.BFDSessionModePassive,
 		MinimumTTL:       n.BFD.MinimumTTL,
 	}
 
 	return bfdProfile
 }
 
-func neighborID(n v1alpha1.Neighbor) string {
+// ebgpMultiHopForNeighbor returns whether the ebgpMultiHop property is set on
+// the neighbor session, together with its optional TTL parameter.
+func ebgpMultiHopForNeighbor(n v1alpha1.Neighbor) (bool, *int32) {
+	p := findNeighborPropertyByType(n, v1alpha1.NeighborPropertyEBGPMultiHop)
+	if p == nil {
+		return false, nil
+	}
+	if p.EBGPMultiHop == nil {
+		return true, nil
+	}
+	return true, p.EBGPMultiHop.TTL
+}
+
+func findNeighborPropertyByType(n v1alpha1.Neighbor, propertyTypeToFind v1alpha1.NeighborPropertyType) *v1alpha1.NeighborProperty {
+	for _, p := range n.Properties {
+		if p.Type == propertyTypeToFind {
+			return &p
+		}
+	}
+	return nil
+}
+
+func NeighborID(n v1alpha1.Neighbor) string {
 	if address := ptr.Deref(n.Address, ""); address != "" {
 		return address
+	}
+	if listenRange := ptr.Deref(n.ListenRange, ""); listenRange != "" {
+		return listenRange
 	}
 	return ptr.Deref(n.Interface, "")
 }
 
 func bfdProfileNameForNeighbor(n v1alpha1.Neighbor) string {
-	return fmt.Sprintf("neighbor-%s", neighborID(n))
+	return fmt.Sprintf("neighbor-%s", NeighborID(n))
 }
 
 func neighborName(asn frr.PeerASN, id string) string {
@@ -955,16 +1109,50 @@ func routerIDFromUnderlay(underlay v1alpha1.Underlay, nodeIndex int) (string, er
 	return routerID, nil
 }
 
-func vrfsWithL2Gateways(l2vnis []v1alpha1.L2VNI) map[string][]string {
+func vrfsWithL2Gateways(l2vnis []v1alpha1.L2VNI, vrfMap map[string]string) (map[string][]string, error) {
 	res := make(map[string][]string)
 	for _, l2vni := range l2vnis {
-		if len(l2vni.Spec.L2GatewayIPs) > 0 {
-			vrf := l2vni.Name
-			if l2vni.Spec.VRF != nil {
-				vrf = *l2vni.Spec.VRF
-			}
-			res[vrf] = l2vni.Spec.L2GatewayIPs
+		if len(l2vni.Spec.GatewayIPs) == 0 {
+			continue
 		}
+		vrfName := resolveVRFForL2VNI(l2vni, vrfMap)
+		if vrfName == "" {
+			return nil, fmt.Errorf("L2VNI %q has gatewayIPs but no resolvable VRF", l2vni.Name)
+		}
+		res[vrfName] = append(res[vrfName], l2vni.Spec.GatewayIPs...)
 	}
-	return res
+	for vrf := range res {
+		slices.Sort(res[vrf])
+		res[vrf] = slices.Compact(res[vrf])
+	}
+	return res, nil
+}
+
+func validateNeighbor(n v1alpha1.Neighbor) error {
+	intf := ptr.Deref(n.Interface, "")
+	addr := ptr.Deref(n.Address, "")
+	listenRange := ptr.Deref(n.ListenRange, "")
+	address := net.ParseIP(addr)
+	if intf == "" && address == nil && listenRange == "" {
+		return fmt.Errorf("either Interface, a valid IP Address or a ListenRange must be set to determine "+
+			"default, interface: %s, address: %s, listenRange: %s", intf, addr, listenRange)
+	}
+	return nil
+}
+
+// defaultAddressFamilyForNeighbor infers the address family of the
+// neighbor's session endpoint (address or listen range). It deliberately
+// ignores spec.addressFamilies: it is only used while deriving the default
+// NLPs for neighbors that don't set them explicitly.
+func defaultAddressFamilyForNeighbor(n v1alpha1.Neighbor) ipfamily.Family {
+	address := ptr.Deref(n.Address, "")
+	listenRange := ptr.Deref(n.ListenRange, "")
+	switch {
+	case address != "":
+		return ipfamily.ForAddressString(address)
+
+	case listenRange != "":
+		return ipfamily.ForCIDRString(listenRange)
+	}
+	return ipfamily.Unknown
 }

@@ -21,11 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -66,28 +69,27 @@ type PERouterReconciler struct {
 
 type requestKey string
 
-// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;delete
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3vnis,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3vnis/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3vnis/finalizers,verbs=update
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l2vnis,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l2vnis/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l2vnis/finalizers,verbs=update
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3vpns,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3vpns/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3vpns/finalizers,verbs=update
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=underlays,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=underlays/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=underlays/finalizers,verbs=update
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3passthroughs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3passthroughs/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=l3passthroughs/finalizers,verbs=update
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=rawfrrconfigs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=rawfrrconfigs/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=rawfrrconfigs/finalizers,verbs=update
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=routernodeconfigurationstatuses,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=openpe.openperouter.github.io,resources=routernodeconfigurationstatuses/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3vnis,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3vnis/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3vnis/finalizers,verbs=update
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l2vnis,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l2vnis/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l2vnis/finalizers,verbs=update
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3vpns,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3vpns/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3vpns/finalizers,verbs=update
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=underlays,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=underlays/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=underlays/finalizers,verbs=update
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3passthroughs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3passthroughs/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=l3passthroughs/finalizers,verbs=update
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=rawfrrconfigs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=rawfrrconfigs/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=rawfrrconfigs/finalizers,verbs=update
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=routernodeconfigurationstatuses,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=network.openperouter.io,resources=routernodeconfigurationstatuses/status,verbs=get;update;patch
 
 func (r *PERouterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := r.Logger.With("controller", "RouterConfiguration", "request", req.String())
@@ -97,13 +99,6 @@ func (r *PERouterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	ctx = context.WithValue(ctx, requestKey("request"), req.String())
 
 	result, err := r.reconcile(ctx, logger)
-
-	// Best-effort status write: non-recoverable errors must never requeue,
-	// so we ignore any status update failure here.
-	if nonRecoverableHostError(err) {
-		_ = r.reconcileNodeStatus(ctx, err)
-		return ctrl.Result{}, nil
-	}
 
 	if statusErr := r.reconcileNodeStatus(ctx, err); statusErr != nil {
 		return ctrl.Result{}, errors.Join(err, statusErr)
@@ -133,6 +128,11 @@ func (r *PERouterReconciler) reconcile(ctx context.Context, logger *slog.Logger)
 		}
 	}
 
+	secretErr := r.resolvePasswordSecrets(ctx, &config)
+	if openpeerrors.IsNonResourceError(secretErr) {
+		return ctrl.Result{}, fmt.Errorf("failed to resolve password secrets: %w", secretErr)
+	}
+
 	router, err := r.RouterProvider.New(ctx)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to get router pod instance: %w", err)
@@ -142,7 +142,7 @@ func (r *PERouterReconciler) reconcile(ctx context.Context, logger *slog.Logger)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to retrieve target namespace: %w", err)
 	}
-	canReconcile, err := router.CanReconcile(ctx)
+	canReconcile, err := router.CanReconcile()
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to check if router can be reconciled: %w", err)
 	}
@@ -159,22 +159,15 @@ func (r *PERouterReconciler) reconcile(ctx context.Context, logger *slog.Logger)
 		return ctrl.Result{}, err
 	}
 
-	err = Reconcile(ctx, config, nodeIndex, r.LogLevel, r.FRRConfigPath, targetNS, updater,
+	reconcileErr := Reconcile(ctx, config, nodeIndex, r.LogLevel, r.FRRConfigPath, targetNS, updater,
 		r.DatapathConfigurator, configureFRR)
-	if nonRecoverableHostError(err) {
-		logger.Error("non recoverable error", "error", err)
-		if err := router.HandleNonRecoverableError(ctx); err != nil {
-			slog.Error("failed to handle non recoverable error", "error", err)
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, err
+	if reconcileErr != nil {
+		logger.Error("failed to reconcile host configuration", "error", reconcileErr)
 	}
 
-	if err != nil {
-		logger.Error("failed to reconcile host configuration", "error", err)
+	if err := errors.Join(secretErr, reconcileErr); err != nil {
 		return ctrl.Result{}, err
 	}
-
 	return ctrl.Result{}, nil
 }
 
@@ -236,8 +229,12 @@ func (r *PERouterReconciler) getConfigFromAPI(ctx context.Context, logger *slog.
 		return conversion.APIConfigData{}, err
 	}
 
+	if r.MyNamespace == "" {
+		slog.Error("failed to list rawfrrconfigs: operator namespace is not configured")
+		return conversion.APIConfigData{}, fmt.Errorf("operator namespace is not configured")
+	}
 	var rawFRRConfigs v1alpha1.RawFRRConfigList
-	if err := r.List(ctx, &rawFRRConfigs, r.notStaticConfigsListOpts); err != nil {
+	if err := r.List(ctx, &rawFRRConfigs, r.notStaticConfigsListOpts, client.InNamespace(r.MyNamespace)); err != nil {
 		slog.Error("failed to list rawfrrconfigs", "error", err)
 		return conversion.APIConfigData{}, err
 	}
@@ -289,7 +286,12 @@ func (r *PERouterReconciler) getConfigFromAPI(ctx context.Context, logger *slog.
 		logger.Info("RawFRRConfig is applied, but please note that this feature is for experimentation only and not supported")
 	}
 
-	logger.Debug("using config", "l3vnis", l3vnis.Items, "l2vnis", l2vnis.Items, "underlays", underlays.Items, "l3passthrough", l3passthrough.Items, "rawfrrconfigs", rawFRRConfigs.Items)
+	logger.Debug("using config",
+		"underlays", len(filteredUnderlays),
+		"l3vnis", l3vnis.Items,
+		"l2vnis", l2vnis.Items,
+		"l3passthrough", l3passthrough.Items,
+		"rawfrrconfigs", rawFRRConfigs.Items)
 
 	apiConfig := conversion.APIConfigData{
 		Underlays:     filteredUnderlays,
@@ -301,6 +303,95 @@ func (r *PERouterReconciler) getConfigFromAPI(ctx context.Context, logger *slog.
 	}
 
 	return apiConfig, nil
+}
+
+func (r *PERouterReconciler) resolvePasswordSecrets(ctx context.Context, config *conversion.APIConfigData) error {
+	if config.Passwords == nil {
+		config.Passwords = make(map[string]string)
+	}
+	var allErrors []error
+	for i := range config.Underlays {
+		underlay := &config.Underlays[i]
+		var validNeighbors []v1alpha1.Neighbor
+		for _, n := range underlay.Spec.Neighbors {
+			if n.PasswordSecret == nil || n.PasswordSecret.Name == "" {
+				validNeighbors = append(validNeighbors, n)
+				continue
+			}
+
+			if _, alreadyResolved := config.Passwords[conversion.NeighborID(n)]; alreadyResolved {
+				validNeighbors = append(validNeighbors, n)
+				continue
+			}
+
+			password, err := r.fetchPasswordFromSecret(ctx, n.PasswordSecret, underlay.Namespace)
+			if err != nil {
+				var statusErr *apierrors.StatusError
+				if errors.As(err, &statusErr) && !apierrors.IsNotFound(err) {
+					return fmt.Errorf("failed to get password secret %q in namespace %q for neighbor %s: %w",
+						n.PasswordSecret.Name, underlay.Namespace, conversion.NeighborID(n), err)
+				}
+				allErrors = append(allErrors, &openpeerrors.ResourceError{
+					Obj: v1alpha1.FailedResource{
+						Kind:    openpeerrors.KindUnderlay,
+						Name:    underlay.Name,
+						Reason:  v1alpha1.FailedResourceReasonValidationFailed,
+						Message: fmt.Sprintf("neighbor %s: %s", conversion.NeighborID(n), err),
+					},
+				})
+				continue
+			}
+			config.Passwords[conversion.NeighborID(n)] = password
+			validNeighbors = append(validNeighbors, n)
+		}
+		underlay.Spec.Neighbors = validNeighbors
+	}
+	return errors.Join(allErrors...)
+}
+
+// defaultPasswordSecretKey is the Secret data key used when
+// SecretKeyRef.Key is unset.
+const defaultPasswordSecretKey = v1.BasicAuthPasswordKey
+
+// resolvedSecretKey returns the Secret data key to read the password from,
+// defaulting to defaultPasswordSecretKey when Key is unset.
+func resolvedSecretKey(ref *v1alpha1.SecretKeyRef) string {
+	if ref.Key != nil && *ref.Key != "" {
+		return *ref.Key
+	}
+	return defaultPasswordSecretKey
+}
+
+func (r *PERouterReconciler) fetchPasswordFromSecret(ctx context.Context, ref *v1alpha1.SecretKeyRef, namespace string) (string, error) {
+	secret := &v1.Secret{}
+	key := types.NamespacedName{Name: ref.Name, Namespace: namespace}
+	if err := r.Get(ctx, key, secret); err != nil {
+		return "", err
+	}
+	dataKey := resolvedSecretKey(ref)
+	pw, ok := secret.Data[dataKey]
+	if !ok {
+		return "", fmt.Errorf("secret %q missing key %q", ref.Name, dataKey)
+	}
+	resolved := string(pw)
+	if err := validatePassword(resolved); err != nil {
+		return "", fmt.Errorf("password from secret %q: %w", ref.Name, err)
+	}
+	return resolved, nil
+}
+
+const maxPasswordLength = 80
+
+var validPasswordPattern = regexp.MustCompile(`^\S+$`)
+
+func validatePassword(password string) error {
+	if len(password) > maxPasswordLength {
+		return fmt.Errorf("exceeds maximum length %d", maxPasswordLength)
+	}
+	if !validPasswordPattern.MatchString(password) {
+		return errors.New("contains whitespace or is empty")
+	}
+	return nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -374,6 +465,7 @@ func (r *PERouterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.L3Passthrough{}, &handler.EnqueueRequestForObject{}).
 		Watches(&v1alpha1.RawFRRConfig{}, &handler.EnqueueRequestForObject{}).
 		Watches(&v1alpha1.RouterNodeConfigurationStatus{}, &handler.EnqueueRequestForObject{}).
+		Watches(&v1.Secret{}, &handler.EnqueueRequestForObject{}).
 		WithEventFilter(filterNonRouterPods).
 		WithEventFilter(filterLocalNodeStatus).
 		WithEventFilter(filterUpdates).

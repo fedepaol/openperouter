@@ -9,6 +9,59 @@ toc: true
 ---
 # Release process
 
+## Scheduled release-notes PRs
+
+The **Prepare release notes** workflow opens or refreshes a PR against `main`
+for the next patch version. It updates both `RELEASE_NOTES.md` and the website
+release notes. The workflow can also be dispatched manually on `main`.
+
+To configure the workflow:
+
+1. Install a repository-scoped GitHub App with Contents and Pull requests write
+   permissions. Set the `RELEASE_APP_ID` and
+   `RELEASE_APP_PRIVATE_KEY` secrets and the `RELEASE_NOTES_BOT` variable
+   (the App slug followed by `[bot]`).
+2. Require the **Release notes freshness**
+   check and require branches to be up to date before merging into `main`.
+   The release App must follow these rules. This setup uses strict branch
+   protection without a merge queue.
+3. Confirm the repository has a published stable product release, its matching
+   version tag and release-series branch, and matching release notes on
+   `main`. Dispatch the workflow to verify PR creation and checks.
+4. Set `AUTO_RELEASE_ENABLED` to `true` to enable monthly runs and automatic
+   refreshes when `main` advances while a notes PR is open.
+
+The preparation workflow leaves the notes PR open for manual review and merge. If its notes have merged but
+their version has not been published, preparation waits for that release
+before opening another patch PR. To cut a release manually, continue with
+the release process below after the notes merge.
+
+## Cutting a release when the notes PR merges
+
+The **Cut release** workflow uses the exact merge commit of an eligible
+release-notes PR. With `RELEASE_PUBLISH_ENABLED` unset, it verifies the
+handoff and builds local refs. Set the variable to `true` to enable release
+publication after configuring the destination and credentials.
+
+1. On a fork, set `RELEASE_IMAGE_NAMESPACE` to a dedicated Quay namespace.
+   Verify that `QUAY_USER` and `QUAY_PASSWORD` can push the router, operator
+   bundle, and operator catalog there.
+2. Set `RELEASE_DOCS_REPOSITORY` and `RELEASE_DOCS_BASE_URL` to a dedicated
+   Pages project repository and site. Initialize the docs repository with
+   a `main` branch and enable Pages from its root. The publisher replaces
+   the contents of that branch.
+3. Install the release App on the docs repository as well, or use a separate
+   App with Contents write permission and set `PUBLISH_APP_ID` and
+   `PUBLISH_APP_PRIVATE_KEY`. Ensure the source repository has a
+   `gh-pages` branch for the Helm chart index.
+4. Enable `RELEASE_PUBLISH_ENABLED`, then merge the fresh notes PR. The cut
+   pushes the release branch and tag. It waits for the matching Publish run,
+   images, chart, and public notes before creating the GitHub release.
+
+If the cut fails after pushing the tag, inspect the tagged **Publish** run.
+Rerun failed publication jobs first if needed, then rerun **Cut release**
+from the original merge event. The cutter resumes the existing version.
+
 ## Preparing the branch
 
 Checkout the release branch and merge main or cherry pick the relevant commits:

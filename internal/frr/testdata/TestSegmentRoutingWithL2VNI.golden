@@ -45,7 +45,6 @@ router bgp 65000
     neighbor 2001:db8:192:168:1::1 activate
     neighbor 2001:db8:192:168:1::1 allowas-in
     advertise-all-vni
-    advertise-svi-ip
   exit-address-family
   address-family ipv4 vpn
     neighbor 2001:db8:192:168:1::1 activate
@@ -58,6 +57,7 @@ router bgp 65000
   exit-address-family
   !
   segment-routing srv6
+    encap-behavior H_Encaps_Red
     locator MAIN
   exit
 exit

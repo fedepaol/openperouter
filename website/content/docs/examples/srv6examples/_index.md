@@ -49,7 +49,7 @@ Configure the underlay with IS-IS, SRv6 locator, and eBGP multihop
 neighbors:
 
 ```yaml
-apiVersion: openpe.openperouter.github.io/v1alpha1
+apiVersion: network.openperouter.io/v1alpha1
 kind: Underlay
 metadata:
   name: underlay
@@ -59,15 +59,13 @@ spec:
   neighbors:
   - address: 2001:db8:1234::1
     asn: 64520
-    ebgpMultiHop: true
-  - address: 2001:db8:1234::2
-    asn: 64520
-    ebgpMultiHop: true
+    properties:
+    - type: ebgpMultiHop
   interfaces:
     - type: NetworkDevice
       networkDevice:
         interfaceName: toswitch1
-  routeridcidr: 10.0.0.0/24
+  routerIDCIDR: 10.0.0.0/24
   tunnelEndpoint:
     cidrs:
     - 2001:db8:1234:5678::/64
@@ -85,8 +83,7 @@ spec:
 **Configuration Details:**
 
 - **ASN**: 64514 (OpenPERouter's ASN)
-- **Neighbors**: eBGP multihop peers at `2001:db8:1234::1` and
-  `2001:db8:1234::2` (ASN 64520)
+- **Neighbors**: eBGP multihop peers at `2001:db8:1234::1` (ASN 64520)
 - **Interface**: `toswitch1` (network interface to the fabric)
 - **Router ID CIDR**: `10.0.0.0/24` (router ID allocation range,
   incremented by the node index for each node)
@@ -101,16 +98,16 @@ spec:
 Create two L3VPNs with explicit route distinguishers and route targets:
 
 ```yaml
-apiVersion: openpe.openperouter.github.io/v1alpha1
+apiVersion: network.openperouter.io/v1alpha1
 kind: L3VPN
 metadata:
   name: red
   namespace: openperouter-system
 spec:
-  hostsession:
+  hostSession:
     asn: 64514
-    hostasn: 64515
-    localcidr:
+    hostASN: 64515
+    localCIDR:
       ipv4: 192.169.10.0/24
   vrf: red
   rdAssignedNumber: 100
@@ -119,16 +116,16 @@ spec:
   importRTs:
   - "64520:100"
 ---
-apiVersion: openpe.openperouter.github.io/v1alpha1
+apiVersion: network.openperouter.io/v1alpha1
 kind: L3VPN
 metadata:
   name: blue
   namespace: openperouter-system
 spec:
-  hostsession:
+  hostSession:
     asn: 64514
-    hostasn: 64515
-    localcidr:
+    hostASN: 64515
+    localCIDR:
       ipv4: 192.169.11.0/24
   vrf: blue
   rdAssignedNumber: 200

@@ -3,17 +3,28 @@
 package conversion
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 
+	"k8s.io/apimachinery/pkg/util/sets"
+
 	"github.com/openperouter/openperouter/api/v1alpha1"
+	"github.com/openperouter/openperouter/internal/cniinvoker"
 	"github.com/openperouter/openperouter/internal/hostnetwork"
 	"github.com/openperouter/openperouter/internal/ipam"
 	"github.com/openperouter/openperouter/internal/ipfamily"
+	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+type tunnelOverheads struct {
+	forL3VNIs map[string]int
+	forL3VPNs map[string]int
+	forL2VNIs map[string]int
+}
 
 func APItoHostConfig(nodeIndex int, targetNS string, apiConfig APIConfigData) (HostConfigData, error) {
 	err := validateAPIConfigData(apiConfig)
@@ -38,7 +49,7 @@ func APItoHostConfig(nodeIndex int, targetNS string, apiConfig APIConfigData) (H
 		return HostConfigData{}, errors.New("underlay interface must be specified")
 	}
 
-	underlayInterfaces, err := underlayNetworkDeviceInterfaceNames(underlay.Spec.Interfaces)
+	underlayInterfaces, err := underlayInterfacesToHost(underlay.Spec.Interfaces)
 	if err != nil {
 		return HostConfigData{}, err
 	}
@@ -71,19 +82,25 @@ func APItoHostConfig(nodeIndex int, targetNS string, apiConfig APIConfigData) (H
 		return HostConfigData{}, err
 	}
 
+	tunnelOverheads := overheadForTunnels(apiConfig)
+
 	l3VNIs, err := l3vnisToHost(
 		apiConfig.L3VNIs,
 		underlayConfigTunnelEndpoint,
 		targetNS,
-		nodeIndex)
+		nodeIndex,
+		tunnelOverheads.forL3VNIs)
 	if err != nil {
 		return HostConfigData{}, fmt.Errorf("failed to translate L3VNIs to host, err: %w", err)
 	}
 
+	vrfMap := createVRFMap(apiConfig.L3VNIs, apiConfig.L3VPNs)
 	l2VNIs, err := l2vnisToHost(
 		apiConfig.L2VNIs,
 		underlayConfigTunnelEndpoint,
-		targetNS)
+		targetNS,
+		vrfMap,
+		tunnelOverheads.forL2VNIs)
 	if err != nil {
 		return HostConfigData{}, fmt.Errorf("failed to translate L2VNIs to host, err: %w", err)
 	}
@@ -92,7 +109,8 @@ func APItoHostConfig(nodeIndex int, targetNS string, apiConfig APIConfigData) (H
 		apiConfig.L3VPNs,
 		underlay.Spec.SRV6,
 		targetNS,
-		nodeIndex)
+		nodeIndex,
+		tunnelOverheads.forL3VPNs)
 	if err != nil {
 		return HostConfigData{}, fmt.Errorf("failed to translate L3VPNs to host, err: %w", err)
 	}
@@ -131,7 +149,8 @@ func validateTunnelEndpointForHostConfig(tunnelEndpoint *v1alpha1.TunnelEndpoint
 }
 
 func passthroughConfigToHost(l3Passthrough []v1alpha1.L3Passthrough, targetNS string,
-	nodeIndex int) (*hostnetwork.PassthroughParams, error) {
+	nodeIndex int,
+) (*hostnetwork.PassthroughParams, error) {
 	if len(l3Passthrough) != 1 {
 		return nil, nil
 	}
@@ -208,11 +227,16 @@ func tunnelEndpointToHost(tunnelEndpointConfig *v1alpha1.TunnelEndpointConfig, n
 	return tunnelEndpoint, nil
 }
 
-func l3vnisToHost(l3vnis []v1alpha1.L3VNI, tunnelEndpoint hostnetwork.UnderlayTunnelEndpointParams,
-	targetNS string, nodeIndex int) ([]hostnetwork.L3VNIParams, error) {
+func l3vnisToHost(
+	l3vnis []v1alpha1.L3VNI,
+	tunnelEndpoint hostnetwork.UnderlayTunnelEndpointParams,
+	targetNS string,
+	nodeIndex int,
+	tunnelOverheads map[string]int,
+) ([]hostnetwork.L3VNIParams, error) {
 	hostL3VNIs := []hostnetwork.L3VNIParams{}
 	for _, l3vni := range l3vnis {
-		hostL3VNI, err := l3vniToHost(l3vni, tunnelEndpoint, targetNS, nodeIndex)
+		hostL3VNI, err := l3vniToHost(l3vni, tunnelEndpoint, targetNS, nodeIndex, tunnelOverheads)
 		if err != nil {
 			return nil, fmt.Errorf("failed to translate L3VNI %s, err: %w", l3vni.Name, err)
 		}
@@ -221,20 +245,32 @@ func l3vnisToHost(l3vnis []v1alpha1.L3VNI, tunnelEndpoint hostnetwork.UnderlayTu
 	return hostL3VNIs, nil
 }
 
-func l3vniToHost(l3vni v1alpha1.L3VNI, tunnelEndpoint hostnetwork.UnderlayTunnelEndpointParams, targetNS string, nodeIndex int) (hostnetwork.L3VNIParams, error) {
+func l3vniToHost(
+	l3vni v1alpha1.L3VNI,
+	tunnelEndpoint hostnetwork.UnderlayTunnelEndpointParams,
+	targetNS string,
+	nodeIndex int,
+	tunnelOverheads map[string]int,
+) (hostnetwork.L3VNIParams, error) {
 	vtepIP, err := resolveVTEPIP(l3vni.Spec.UnderlayAddressFamily, tunnelEndpoint)
 	if err != nil {
-		return hostnetwork.L3VNIParams{}, fmt.Errorf("L2VNI %s: %w", l3vni.Name, err)
+		return hostnetwork.L3VNIParams{}, fmt.Errorf("L3VNI %s: %w", l3vni.Name, err)
+	}
+	tunnelOverhead, found := tunnelOverheads[l3vni.Name]
+	if !found {
+		return hostnetwork.L3VNIParams{}, fmt.Errorf("L3VNI %s not found in map of tunnel overheads: %+v",
+			l3vni.Name, tunnelOverheads)
 	}
 
 	hostL3VNI := hostnetwork.L3VNIParams{
 		Name: l3vni.Name,
 		VNIParams: hostnetwork.VNIParams{
-			VRF:       l3vni.Spec.VRF,
-			TargetNS:  targetNS,
-			VTEPIP:    vtepIP,
-			VNI:       l3vni.Spec.VNI,
-			VXLanPort: vxlanPort(l3vni.Spec.VXLanPort),
+			VRF:            l3vni.Spec.VRF,
+			TargetNS:       targetNS,
+			VTEPIP:         vtepIP,
+			VNI:            l3vni.Spec.VNI,
+			VXLanPort:      vxlanPort(l3vni.Spec.VXLanPort),
+			TunnelOverhead: tunnelOverhead,
 		},
 	}
 	if l3vni.Spec.HostSession == nil {
@@ -260,10 +296,16 @@ func l3vniToHost(l3vni v1alpha1.L3VNI, tunnelEndpoint hostnetwork.UnderlayTunnel
 	return hostL3VNI, nil
 }
 
-func l2vnisToHost(l2vnis []v1alpha1.L2VNI, tunnelEndpoint hostnetwork.UnderlayTunnelEndpointParams, targetNS string) ([]hostnetwork.L2VNIParams, error) {
+func l2vnisToHost(
+	l2vnis []v1alpha1.L2VNI,
+	tunnelEndpoint hostnetwork.UnderlayTunnelEndpointParams,
+	targetNS string,
+	vrfMap map[string]string,
+	tunnelOverheads map[string]int,
+) ([]hostnetwork.L2VNIParams, error) {
 	hostL2VNIs := []hostnetwork.L2VNIParams{}
 	for _, l2vni := range l2vnis {
-		vni, err := l2vniToHost(l2vni, tunnelEndpoint, targetNS)
+		vni, err := l2vniToHost(l2vni, tunnelEndpoint, targetNS, vrfMap, tunnelOverheads)
 		if err != nil {
 			return nil, fmt.Errorf("failed to translate L2VNI %s, err: %w", l2vni.Name, err)
 		}
@@ -272,27 +314,39 @@ func l2vnisToHost(l2vnis []v1alpha1.L2VNI, tunnelEndpoint hostnetwork.UnderlayTu
 	return hostL2VNIs, nil
 }
 
-func l2vniToHost(l2vni v1alpha1.L2VNI, tunnelEndpoint hostnetwork.UnderlayTunnelEndpointParams, targetNS string) (hostnetwork.L2VNIParams, error) {
+func l2vniToHost(
+	l2vni v1alpha1.L2VNI,
+	tunnelEndpoint hostnetwork.UnderlayTunnelEndpointParams,
+	targetNS string,
+	vrfMap map[string]string,
+	tunnelOverheads map[string]int,
+) (hostnetwork.L2VNIParams, error) {
 	vtepIP, err := resolveVTEPIP(l2vni.Spec.UnderlayAddressFamily, tunnelEndpoint)
 	if err != nil {
 		return hostnetwork.L2VNIParams{}, fmt.Errorf("L2VNI %s: %w", l2vni.Name, err)
+	}
+	tunnelOverhead, found := tunnelOverheads[l2vni.Name]
+	if !found {
+		return hostnetwork.L2VNIParams{}, fmt.Errorf("L2VNI %s not found in map of tunnel overheads: %+v",
+			l2vni.Name, tunnelOverheads)
 	}
 
 	hostL2VNI := hostnetwork.L2VNIParams{
 		Name: l2vni.Name,
 		VNIParams: hostnetwork.VNIParams{
-			TargetNS:  targetNS,
-			VTEPIP:    vtepIP,
-			VNI:       l2vni.Spec.VNI,
-			VXLanPort: vxlanPort(l2vni.Spec.VXLanPort),
+			TargetNS:       targetNS,
+			VTEPIP:         vtepIP,
+			VNI:            l2vni.Spec.VNI,
+			VXLanPort:      vxlanPort(l2vni.Spec.VXLanPort),
+			TunnelOverhead: tunnelOverhead,
 		},
 	}
-	if hasVRF(l2vni) {
-		hostL2VNI.VRF = *l2vni.Spec.VRF
+	if hasRoutingDomain(l2vni) {
+		hostL2VNI.VRF = resolveVRFForL2VNI(l2vni, vrfMap)
 	}
-	if len(l2vni.Spec.L2GatewayIPs) > 0 {
-		hostL2VNI.L2GatewayIPs = make([]string, len(l2vni.Spec.L2GatewayIPs))
-		copy(hostL2VNI.L2GatewayIPs, l2vni.Spec.L2GatewayIPs)
+	if len(l2vni.Spec.GatewayIPs) > 0 {
+		hostL2VNI.L2GatewayIPs = make([]string, len(l2vni.Spec.GatewayIPs))
+		copy(hostL2VNI.L2GatewayIPs, l2vni.Spec.GatewayIPs)
 	}
 	if l2vni.Spec.HostMaster != nil {
 		hm, err := convertHostMaster(&l2vni)
@@ -304,14 +358,19 @@ func l2vniToHost(l2vni v1alpha1.L2VNI, tunnelEndpoint hostnetwork.UnderlayTunnel
 	return hostL2VNI, nil
 }
 
-func l3vpnsToHost(l3vpns []v1alpha1.L3VPN, srv6Config *v1alpha1.SRV6Config,
-	targetNS string, nodeIndex int) ([]hostnetwork.L3VPNParams, error) {
+func l3vpnsToHost(
+	l3vpns []v1alpha1.L3VPN,
+	srv6Config *v1alpha1.SRV6Config,
+	targetNS string,
+	nodeIndex int,
+	tunnelOverheads map[string]int,
+) ([]hostnetwork.L3VPNParams, error) {
 	if srv6Config == nil {
 		return []hostnetwork.L3VPNParams{}, nil
 	}
 	hostL3VPNs := []hostnetwork.L3VPNParams{}
 	for _, l3vpn := range l3vpns {
-		hostL3VPN, err := l3vpnToHost(l3vpn, targetNS, nodeIndex)
+		hostL3VPN, err := l3vpnToHost(l3vpn, targetNS, nodeIndex, tunnelOverheads)
 		if err != nil {
 			return nil, fmt.Errorf("failed to translate L3VPN %s, err: %w", l3vpn.Name, err)
 		}
@@ -323,12 +382,24 @@ func l3vpnsToHost(l3vpns []v1alpha1.L3VPN, srv6Config *v1alpha1.SRV6Config,
 // l3vpnToHost converts a single API L3VPN custom resource into a hostnetwork.L3VPNParams.
 // On the host side, we need to create unique interfaces. As RDAssignedNumber is a unique integer, we use that
 // as the numeric interface identifier, analogous to VNI for L2VNI / L3VNI.
-func l3vpnToHost(l3vpn v1alpha1.L3VPN, targetNS string, nodeIndex int) (hostnetwork.L3VPNParams, error) {
+func l3vpnToHost(
+	l3vpn v1alpha1.L3VPN,
+	targetNS string,
+	nodeIndex int,
+	tunnelOverheads map[string]int,
+) (hostnetwork.L3VPNParams, error) {
+	tunnelOverhead, found := tunnelOverheads[l3vpn.Name]
+	if !found {
+		return hostnetwork.L3VPNParams{}, fmt.Errorf("L3VPN %s not found in map of tunnel overheads: %+v",
+			l3vpn.Name, tunnelOverheads)
+	}
+
 	hostL3VPN := hostnetwork.L3VPNParams{
 		Name:             l3vpn.Name,
 		VRF:              l3vpn.Spec.VRF,
 		TargetNS:         targetNS,
 		RDAssignedNumber: l3vpn.Spec.RDAssignedNumber,
+		TunnelOverhead:   tunnelOverhead,
 	}
 	if l3vpn.Spec.HostSession == nil {
 		return hostL3VPN, nil
@@ -353,6 +424,59 @@ func l3vpnToHost(l3vpn v1alpha1.L3VPN, targetNS string, nodeIndex int) (hostnetw
 	return hostL3VPN, nil
 }
 
+// overheadForTunnels returns a map[resource name] -> calculated tunnel overhead for each L3 type.
+func overheadForTunnels(apiConfig APIConfigData) tunnelOverheads {
+	srv6Overhead := hostnetwork.SRv6Overhead
+	if hasEncapsRed(apiConfig) {
+		srv6Overhead = hostnetwork.SRv6OverheadEncapReduced
+	}
+
+	forL3VNIs := make(map[string]int, len(apiConfig.L3VNIs))
+	forL3VPNs := make(map[string]int, len(apiConfig.L3VPNs))
+	forL2VNIs := make(map[string]int, len(apiConfig.L2VNIs))
+	for _, l3vni := range apiConfig.L3VNIs {
+		forL3VNIs[l3vni.Name] = hostnetwork.VXLanOverhead
+	}
+	for _, l3vpn := range apiConfig.L3VPNs {
+		forL3VPNs[l3vpn.Name] = srv6Overhead
+	}
+
+	for _, l2vni := range apiConfig.L2VNIs {
+		forL2VNIs[l2vni.Name] = hostnetwork.VXLanOverhead
+		if l2vni.Spec.RoutingDomain == nil || l2vni.Spec.RoutingDomain.Type == v1alpha1.RoutingDomainTypeL3VNI {
+			continue
+		}
+		l3vpnName := l2vni.Spec.RoutingDomain.L3VPN.Name
+		l3vpnOverhead, found := forL3VPNs[l3vpnName]
+		if !found {
+			continue
+		}
+		newOverhead := max(hostnetwork.VXLanOverhead, l3vpnOverhead)
+		forL3VPNs[l3vpnName] = newOverhead
+		forL2VNIs[l2vni.Name] = newOverhead
+	}
+
+	return tunnelOverheads{
+		forL3VNIs: forL3VNIs,
+		forL3VPNs: forL3VPNs,
+		forL2VNIs: forL2VNIs,
+	}
+}
+
+func hasEncapsRed(apiConfig APIConfigData) bool {
+	if len(apiConfig.Underlays) < 1 {
+		return false
+	}
+	srv6 := apiConfig.Underlays[0].Spec.SRV6
+	if srv6 == nil {
+		return false
+	}
+	if srv6.EncapBehavior == nil {
+		return false
+	}
+	return *srv6.EncapBehavior == v1alpha1.HEncapsRed
+}
+
 func vxlanPort(p *int32) *int32 {
 	if p == nil {
 		return new(int32(4789))
@@ -367,7 +491,7 @@ func convertHostMaster(l2vni *v1alpha1.L2VNI) (*hostnetwork.HostMaster, error) {
 			return &hostnetwork.HostMaster{
 				Name:       l2vni.Spec.HostMaster.LinuxBridge.Name,
 				Type:       l2vni.Spec.HostMaster.Type,
-				AutoCreate: l2vni.Spec.HostMaster.LinuxBridge.AutoCreate,
+				AutoCreate: new(l2vni.Spec.HostMaster.LinuxBridge.Lifecycle == v1alpha1.BridgeLifecycleManaged),
 			}, nil
 		}
 	case v1alpha1.OVSBridge:
@@ -375,7 +499,7 @@ func convertHostMaster(l2vni *v1alpha1.L2VNI) (*hostnetwork.HostMaster, error) {
 			return &hostnetwork.HostMaster{
 				Name:       l2vni.Spec.HostMaster.OVSBridge.Name,
 				Type:       l2vni.Spec.HostMaster.Type,
-				AutoCreate: l2vni.Spec.HostMaster.OVSBridge.AutoCreate,
+				AutoCreate: new(l2vni.Spec.HostMaster.OVSBridge.Lifecycle == v1alpha1.BridgeLifecycleManaged),
 			}, nil
 		}
 	default:
@@ -411,16 +535,16 @@ func resolveVTEPIP(
 			return tunnelEndpoint.IPv6CIDR, nil
 		}
 		return "", fmt.Errorf("no VTEP IP available")
-	case "ipv4":
+	case "IPv4":
 		if tunnelEndpoint.IPv4CIDR != "" {
 			return tunnelEndpoint.IPv4CIDR, nil
 		}
-		return "", fmt.Errorf("ipv4 address family requested but no IPv4 VTEP IP available")
-	case "ipv6":
+		return "", fmt.Errorf("IPv4 address family requested but no IPv4 VTEP IP available")
+	case "IPv6":
 		if tunnelEndpoint.IPv6CIDR != "" {
 			return tunnelEndpoint.IPv6CIDR, nil
 		}
-		return "", fmt.Errorf("ipv6 address family requested but no IPv6 VTEP IP available")
+		return "", fmt.Errorf("IPv6 address family requested but no IPv6 VTEP IP available")
 	default:
 		return "", fmt.Errorf("unsupported address family %q", af)
 	}
@@ -434,8 +558,7 @@ func ipNetToString(ipNet net.IPNet) string {
 }
 
 // underlayNetworkDeviceInterfaceNames extracts the host interface names from the underlay
-// interfaces list. Only the NetworkDevice mode is supported today; entries
-// without a NetworkDevice (or with an empty interface name) are skipped.
+// interfaces list. Entries of other modes (e.g. CNI) are skipped.
 func underlayNetworkDeviceInterfaceNames(interfaces []v1alpha1.UnderlayInterface) ([]string, error) {
 	names := make([]string, 0, len(interfaces))
 	for _, iface := range interfaces {
@@ -453,4 +576,99 @@ func underlayNetworkDeviceInterfaceNames(interfaces []v1alpha1.UnderlayInterface
 		names = append(names, iface.NetworkDevice.InterfaceName)
 	}
 	return names, nil
+}
+
+// underlayInterfacesToHost translates the underlay interfaces union into the
+// unified host representation, unmarshalling the
+// opaque runtimeConfig of the CNI-provisioned interfaces into the capability
+// arguments handed to the plugin. It rejects duplicate or invalid interface
+// names, invalid CNI configurations and mixes of NetworkDevice and CNIDevice
+// interfaces.
+func underlayInterfacesToHost(interfaces []v1alpha1.UnderlayInterface) ([]hostnetwork.UnderlayInterface, error) {
+	res := make([]hostnetwork.UnderlayInterface, 0, len(interfaces))
+	seenNames := sets.Set[string]{}
+	kinds := sets.Set[hostnetwork.UnderlayInterfaceKind]{}
+	for _, iface := range interfaces {
+		hostIface, err := underlayInterfaceToHost(iface)
+		if err != nil {
+			return nil, err
+		}
+		if seenNames.Has(hostIface.InterfaceName) {
+			return nil, fmt.Errorf("duplicate underlay interface name %s", hostIface.InterfaceName)
+		}
+		seenNames.Insert(hostIface.InterfaceName)
+		if err := isValidInterfaceName(hostIface.InterfaceName); err != nil {
+			return nil, fmt.Errorf("invalid interface name %s: %w", hostIface.InterfaceName, err)
+		}
+		if hostIface.Kind == hostnetwork.UnderlayInterfaceCNIDev {
+			if err := cniinvoker.ValidateConfig(hostIface.CNI.Config); err != nil {
+				return nil, fmt.Errorf("invalid cni config for interface %s: %w", hostIface.InterfaceName, err)
+			}
+		}
+		if kinds.Insert(hostIface.Kind).Len() > 1 {
+			return nil, errors.New("all interfaces must be of the same type")
+		}
+		res = append(res, hostIface)
+	}
+	return res, nil
+}
+
+// underlayInterfaceToHost translates a single underlay interface union entry
+// into its name and host representation.
+func underlayInterfaceToHost(iface v1alpha1.UnderlayInterface) (hostnetwork.UnderlayInterface, error) {
+	switch iface.Type {
+	case v1alpha1.UnderlayInterfaceTypeNetworkDevice:
+		return networkDeviceInterfaceToHost(iface)
+	case v1alpha1.UnderlayInterfaceTypeCNIDevice:
+		return cniDeviceInterfaceToHost(iface)
+	default:
+		return hostnetwork.UnderlayInterface{}, fmt.Errorf("unsupported underlay interface type %q", iface.Type)
+	}
+}
+
+func networkDeviceInterfaceToHost(iface v1alpha1.UnderlayInterface) (hostnetwork.UnderlayInterface, error) {
+	if iface.NetworkDevice == nil {
+		return hostnetwork.UnderlayInterface{},
+			fmt.Errorf("networkDevice configuration is missing for interface type NetworkDevice")
+	}
+	if iface.NetworkDevice.InterfaceName == "" {
+		return hostnetwork.UnderlayInterface{}, fmt.Errorf("interfaceName is empty for networkDevice")
+	}
+	return hostnetwork.UnderlayInterface{
+		InterfaceName: iface.NetworkDevice.InterfaceName,
+		Kind:          hostnetwork.UnderlayInterfaceNetDev,
+	}, nil
+}
+
+func cniDeviceInterfaceToHost(iface v1alpha1.UnderlayInterface) (hostnetwork.UnderlayInterface, error) {
+	if iface.CNIDevice == nil {
+		return hostnetwork.UnderlayInterface{},
+			fmt.Errorf("cniDevice configuration is missing for interface type CNI")
+	}
+	if iface.CNIDevice.RawConfig == nil {
+		return hostnetwork.UnderlayInterface{},
+			fmt.Errorf("rawConfig is missing for cniDevice %q", ptr.Deref(iface.CNIDevice.InterfaceName, ""))
+	}
+
+	ifName := ptr.Deref(iface.CNIDevice.InterfaceName, cniinvoker.DefaultInterfaceName)
+	if ifName == "" {
+		ifName = cniinvoker.DefaultInterfaceName
+	}
+
+	var capabilityArgs map[string]any
+	if iface.CNIDevice.RuntimeConfig != nil {
+		if err := json.Unmarshal(iface.CNIDevice.RuntimeConfig.Raw, &capabilityArgs); err != nil {
+			return hostnetwork.UnderlayInterface{},
+				fmt.Errorf("invalid runtimeConfig for cni interface %q: %w", ifName, err)
+		}
+	}
+
+	return hostnetwork.UnderlayInterface{
+		InterfaceName: ifName,
+		Kind:          hostnetwork.UnderlayInterfaceCNIDev,
+		CNI: &hostnetwork.CNIDeviceParams{
+			Config:         iface.CNIDevice.RawConfig.Raw,
+			CapabilityArgs: capabilityArgs,
+		},
+	}, nil
 }

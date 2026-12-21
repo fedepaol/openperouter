@@ -4,7 +4,7 @@ metadata:
   annotations:
     alm-examples: '[]'
     capabilities: Basic Install
-    createdAt: "2026-07-09T16:42:47Z"
+    createdAt: "2026-07-23T12:40:12Z"
     operators.operatorframework.io/builder: operator-sdk-v1.41.1
     operators.operatorframework.io/project_layout: go.kubebuilder.io/v4
   name: openperouter-operator.v0.0.0
@@ -14,36 +14,36 @@ spec:
   customresourcedefinitions:
     owned:
     - kind: L2VNI
-      name: l2vnis.openpe.openperouter.github.io
+      name: l2vnis.network.openperouter.io
       version: v1alpha1
     - kind: L3Passthrough
-      name: l3passthroughs.openpe.openperouter.github.io
+      name: l3passthroughs.network.openperouter.io
       version: v1alpha1
     - description: |-
         L3VNI represents a VXLan VNI to receive EVPN type 5 routes
         from.
       displayName: L3VNI
       kind: L3VNI
-      name: l3vnis.openpe.openperouter.github.io
+      name: l3vnis.network.openperouter.io
       version: v1alpha1
     - kind: L3VPN
-      name: l3vpns.openpe.openperouter.github.io
+      name: l3vpns.network.openperouter.io
       version: v1alpha1
     - description: OpenPERouter is the Schema for the openperouters API
       displayName: Open PERouter
       kind: OpenPERouter
-      name: openperouters.openpe.openperouter.github.io
+      name: openperouters.network.openperouter.io
       version: v1alpha1
     - kind: RawFRRConfig
-      name: rawfrrconfigs.openpe.openperouter.github.io
+      name: rawfrrconfigs.network.openperouter.io
       version: v1alpha1
     - kind: RouterNodeConfigurationStatus
-      name: routernodeconfigurationstatuses.openpe.openperouter.github.io
+      name: routernodeconfigurationstatuses.network.openperouter.io
       version: v1alpha1
     - description: Underlay is the Schema for the underlays API.
       displayName: Underlay
       kind: Underlay
-      name: underlays.openpe.openperouter.github.io
+      name: underlays.network.openperouter.io
       version: v1alpha1
   description: An operator for deploying OpenPERouter on a Kubernetes cluster.
   displayName: OpenPERouter Operator
@@ -62,16 +62,61 @@ spec:
           - get
           - list
           - patch
-          - update
           - watch
         - apiGroups:
-          - ""
+          - network.openperouter.io
           resources:
-          - pods
+          - l2vnis
+          - l3passthroughs
+          - l3vnis
+          - l3vpns
+          - rawfrrconfigs
+          - routernodeconfigurationstatuses
+          - underlays
           verbs:
+          - create
           - delete
           - get
           - list
+          - patch
+          - update
+          - watch
+        - apiGroups:
+          - network.openperouter.io
+          resources:
+          - l2vnis/finalizers
+          - l3passthroughs/finalizers
+          - l3vnis/finalizers
+          - l3vpns/finalizers
+          - rawfrrconfigs/finalizers
+          - underlays/finalizers
+          verbs:
+          - update
+        - apiGroups:
+          - network.openperouter.io
+          resources:
+          - l2vnis/status
+          - l3passthroughs/status
+          - l3vnis/status
+          - l3vpns/status
+          - rawfrrconfigs/status
+          - routernodeconfigurationstatuses/status
+          - underlays/status
+          verbs:
+          - get
+          - patch
+          - update
+        serviceAccountName: controller
+      - rules:
+        - apiGroups:
+          - ""
+          resources:
+          - nodes
+          verbs:
+          - get
+          - list
+          - patch
+          - update
           - watch
         - apiGroups:
           - admissionregistration.k8s.io
@@ -90,52 +135,22 @@ spec:
           verbs:
           - update
         - apiGroups:
-          - openpe.openperouter.github.io
+          - network.openperouter.io
           resources:
           - l2vnis
           - l3passthroughs
           - l3vnis
           - l3vpns
           - rawfrrconfigs
-          - routernodeconfigurationstatuses
           - underlays
           verbs:
-          - create
-          - delete
           - get
           - list
-          - patch
-          - update
           - watch
-        - apiGroups:
-          - openpe.openperouter.github.io
-          resources:
-          - l2vnis/finalizers
-          - l3passthroughs/finalizers
-          - l3vnis/finalizers
-          - l3vpns/finalizers
-          - rawfrrconfigs/finalizers
-          - underlays/finalizers
-          verbs:
-          - update
-        - apiGroups:
-          - openpe.openperouter.github.io
-          resources:
-          - l2vnis/status
-          - l3passthroughs/status
-          - l3vnis/status
-          - l3vpns/status
-          - rawfrrconfigs/status
-          - routernodeconfigurationstatuses/status
-          - underlays/status
-          verbs:
-          - get
-          - patch
-          - update
-        serviceAccountName: controller
+        serviceAccountName: nodemarker
       - rules:
         - apiGroups:
-          - openpe.openperouter.github.io
+          - network.openperouter.io
           resources:
           - openperouters
           verbs:
@@ -147,13 +162,13 @@ spec:
           - update
           - watch
         - apiGroups:
-          - openpe.openperouter.github.io
+          - network.openperouter.io
           resources:
           - openperouters/finalizers
           verbs:
           - update
         - apiGroups:
-          - openpe.openperouter.github.io
+          - network.openperouter.io
           resources:
           - openperouters/status
           verbs:
@@ -195,9 +210,9 @@ spec:
                     fieldRef:
                       fieldPath: metadata.namespace
                 - name: CONTROLLER_IMAGE
-                  value: quay.io/openperouter/router:v0.2.0
+                  value: quay.io/openperouter/router:main
                 - name: FRR_IMAGE
-                  value: quay.io/openperouter/router:v0.2.0
+                  value: quay.io/openperouter/router:main
                 - name: KUBE_RBAC_PROXY_IMAGE
                   value: quay.io/brancz/kube-rbac-proxy:v0.11.0
                 - name: DEPLOY_KUBE_RBAC_PROXIES
@@ -268,7 +283,7 @@ spec:
                 - mountPath: /tmp/k8s-webhook-server/serving-certs
                   name: cert
                   readOnly: true
-              serviceAccountName: controller
+              serviceAccountName: nodemarker
               volumes:
               - name: cert
                 secret:
@@ -284,16 +299,34 @@ spec:
           - get
           - list
           - watch
-          - update
         - apiGroups:
           - ""
           resources:
           - pods
           verbs:
+          - delete
           - get
           - list
           - watch
         serviceAccountName: controller
+      - rules:
+        - apiGroups:
+          - ""
+          resources:
+          - secrets
+          verbs:
+          - get
+          - list
+          - watch
+        - apiGroups:
+          - ""
+          resourceNames:
+          - openpe-webhook-server-cert
+          resources:
+          - secrets
+          verbs:
+          - update
+        serviceAccountName: nodemarker
       - rules:
         - apiGroups:
           - ""
@@ -367,7 +400,7 @@ spec:
     generateName: l2vnivalidationwebhook.openperouter.io
     rules:
     - apiGroups:
-      - openpe.openperouter.github.io
+      - network.openperouter.io
       apiVersions:
       - v1alpha1
       operations:
@@ -387,7 +420,7 @@ spec:
     generateName: l3passthroughvalidationwebhook.openperouter.io
     rules:
     - apiGroups:
-      - openpe.openperouter.github.io
+      - network.openperouter.io
       apiVersions:
       - v1alpha1
       operations:
@@ -407,7 +440,7 @@ spec:
     generateName: l3vnivalidationwebhook.openperouter.io
     rules:
     - apiGroups:
-      - openpe.openperouter.github.io
+      - network.openperouter.io
       apiVersions:
       - v1alpha1
       operations:
@@ -427,7 +460,7 @@ spec:
     generateName: l3vpnsvalidationwebhook.openperouter.io
     rules:
     - apiGroups:
-      - openpe.openperouter.github.io
+      - network.openperouter.io
       apiVersions:
       - v1alpha1
       operations:
@@ -447,7 +480,7 @@ spec:
     generateName: rawfrrconfigvalidationwebhook.openperouter.io
     rules:
     - apiGroups:
-      - openpe.openperouter.github.io
+      - network.openperouter.io
       apiVersions:
       - v1alpha1
       operations:
@@ -467,7 +500,7 @@ spec:
     generateName: underlayvalidationwebhook.openperouter.io
     rules:
     - apiGroups:
-      - openpe.openperouter.github.io
+      - network.openperouter.io
       apiVersions:
       - v1alpha1
       operations:

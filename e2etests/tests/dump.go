@@ -17,6 +17,7 @@ import (
 	"github.com/openperouter/openperouter/e2etests/pkg/executor"
 	"github.com/openperouter/openperouter/e2etests/pkg/frr"
 	"github.com/openperouter/openperouter/e2etests/pkg/frrk8s"
+	"github.com/openperouter/openperouter/e2etests/pkg/infra"
 	"github.com/openperouter/openperouter/e2etests/pkg/k8s"
 	"github.com/openperouter/openperouter/e2etests/pkg/openperouter"
 	corev1 "k8s.io/api/core/v1"
@@ -33,6 +34,7 @@ func dumpIfFails(cs clientset.Interface, additionalNamespaces ...string) {
 		opts := []func(dumpOptions *dumpOptions){
 			onRouterPods(cs),
 			onFRRK8sPods(cs),
+			onFRRContainers(),
 			withFRR(),
 		}
 
@@ -94,6 +96,15 @@ func onFRRK8sPods(cs clientset.Interface) func(dumpOptions *dumpOptions) {
 	}
 }
 
+func onFRRContainers() func(dumpOptions *dumpOptions) {
+	return func(dumpOptions *dumpOptions) {
+		for _, c := range []string{infra.LeafA, infra.LeafB, infra.LeafSRV6, infra.KindLeaf, infra.KindLeaf2} {
+			exec := executor.ForContainer(c)
+			dumpOptions.executors[c] = exec
+		}
+	}
+}
+
 func dumpFRRInfo(basePath, testName string, opts ...func(dumpOptions *dumpOptions)) {
 	dumpOptions := dumpOptions{
 		executors:      map[string]executor.Executor{},
@@ -111,9 +122,9 @@ func dumpFRRInfo(basePath, testName string, opts ...func(dumpOptions *dumpOption
 
 	for name, exec := range dumpOptions.executors {
 		func() {
-			dump := ""
+			var dump strings.Builder
 			for _, infoRetriever := range dumpOptions.infoRetrievers {
-				dump += infoRetriever(exec) + "\n\n"
+				dump.WriteString(infoRetriever(exec) + "\n\n")
 			}
 
 			f, err := logFileFor(testPath, fmt.Sprintf("frrdump-%s", name))
@@ -127,7 +138,7 @@ func dumpFRRInfo(basePath, testName string, opts ...func(dumpOptions *dumpOption
 				}
 			}()
 			fmt.Fprintf(f, "Dumping information for %s", name)
-			if _, err = fmt.Fprint(f, dump); err != nil {
+			if _, err = fmt.Fprint(f, dump.String()); err != nil {
 				ginkgo.GinkgoWriter.Printf("dumpFRRInfo: external frr dump for container %s, failed to write to file %v", name, err)
 				return
 			}

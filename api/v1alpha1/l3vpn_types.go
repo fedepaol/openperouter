@@ -21,7 +21,7 @@ import (
 )
 
 // L3VPNSpec defines the desired state of L3VPN.
-// +kubebuilder:validation:XValidation:rule="!has(self.hostsession) || self.hostsession.hostasn != self.hostsession.asn",message="hostASN must be different from asn"
+// +kubebuilder:validation:XValidation:rule="!has(self.hostSession) || self.hostSession.hostASN != self.hostSession.asn",message="hostASN must be different from asn"
 type L3VPNSpec struct {
 	// nodeSelector specifies which nodes this L3VPN applies to.
 	// If empty or not specified, applies to all nodes.
@@ -61,9 +61,9 @@ type L3VPNSpec struct {
 	// +required
 	RDAssignedNumber int32 `json:"rdAssignedNumber,omitempty"`
 
-	// hostsession is the configuration for the host session.
+	// hostSession is the configuration for the host session.
 	// +optional
-	HostSession *HostSession `json:"hostsession,omitempty"`
+	HostSession *HostSession `json:"hostSession,omitempty"`
 }
 
 // L3VPNStatus defines the observed state of L3VPN.
@@ -74,7 +74,7 @@ type L3VPNStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:webhook:verbs=create;update,path=/validate-openperouter-io-v1alpha1-l3vpn,mutating=false,failurePolicy=fail,groups=openpe.openperouter.github.io,resources=l3vpns,versions=v1alpha1,name=l3vpnsvalidationwebhook.openperouter.io,sideEffects=None,admissionReviewVersions=v1
+// +kubebuilder:webhook:verbs=create;update,path=/validate-openperouter-io-v1alpha1-l3vpn,mutating=false,failurePolicy=fail,groups=network.openperouter.io,resources=l3vpns,versions=v1alpha1,name=l3vpnsvalidationwebhook.openperouter.io,sideEffects=None,admissionReviewVersions=v1
 
 // L3VPN represents an SRv6 IP VPN.
 type L3VPN struct {

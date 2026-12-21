@@ -1,32 +1,32 @@
-apiVersion: openpe.openperouter.github.io/v1alpha1
+apiVersion: network.openperouter.io/v1alpha1
 kind: L3VNI
 metadata:
   name: red
   namespace: openperouter-system
 spec:
   vrf: red
-  hostsession:
+  hostSession:
     asn: 64514
-    hostasn: 64515
-    localcidr:
+    hostASN: 64515
+    localCIDR:
       ipv4: 192.169.10.0/24
   vni: 100
 ---
-apiVersion: openpe.openperouter.github.io/v1alpha1
+apiVersion: network.openperouter.io/v1alpha1
 kind: L3VNI
 metadata:
   name: blue
   namespace: openperouter-system
 spec:
   vrf: blue
-  hostsession:
+  hostSession:
     asn: 64514
-    hosttype: external
-    localcidr:
+    hostType: External
+    localCIDR:
       ipv4: 192.169.11.0/24
   vni: 200
 ---
-apiVersion: openpe.openperouter.github.io/v1alpha1
+apiVersion: network.openperouter.io/v1alpha1
 kind: Underlay
 metadata:
   name: underlay

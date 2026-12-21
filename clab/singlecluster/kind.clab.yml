@@ -72,6 +72,13 @@ topology:
       binds:
         - ../hostSRV6_blue/setup.sh:/setup.sh
 
+    dhcp1:
+      kind: linux
+      image: alpine:3.20
+      binds:
+        - dhcp1/dnsmasq.sh:/dnsmasq.sh
+      cmd: /dnsmasq.sh
+
     leafkind1-sw:
       kind: bridge
 
@@ -84,6 +91,8 @@ topology:
     pe-kind-control-plane:
       kind: ext-container
     pe-kind-worker:
+      kind: ext-container
+    pe-kind-worker2:
       kind: ext-container
 
   links:
@@ -99,16 +108,21 @@ topology:
     - endpoints: ["leafB:ethblue", "hostB_blue:eth1"]
     - endpoints: ["leafSRV6:ethred", "hostSRV6_red:eth1"]
     - endpoints: ["leafSRV6:ethblue", "hostSRV6_blue:eth1"]
+    - endpoints: ["dhcp1:eth1", "leafkind1-sw:dhcp1"]
     - endpoints: ["leafkind1:toswitch1", "leafkind1-sw:leaf1"]
     - endpoints: ["leafkind2:toswitch2", "leafkind2-sw:leaf2"]
     # Point to point links for IPv6 unnumbered BGP sessions.
     - endpoints: ["leafkind1:tokindworker", "pe-kind-worker:toleafkind1"]
     - endpoints: ["leafkind2:tokindworker", "pe-kind-worker:toleafkind2"]
+    - endpoints: ["leafkind1:tokindworker2", "pe-kind-worker2:toleafkind1"]
+    - endpoints: ["leafkind2:tokindworker2", "pe-kind-worker2:toleafkind2"]
     - endpoints: ["leafkind1:tokindctrlpl", "pe-kind-control-plane:toleafkind1"]
     - endpoints: ["leafkind2:tokindctrlpl", "pe-kind-control-plane:toleafkind2"]
 
     # All kind nodes connect to both leaf switches for redundancy
     - endpoints: ["pe-kind-control-plane:toswitch1", "leafkind1-sw:kindctrlpl1"]
-    - endpoints: ["pe-kind-worker:toswitch1", "leafkind1-sw:kindworker1"]
+    - endpoints: ["pe-kind-worker:toswitch1", "leafkind1-sw:kindwrk1sw1"]
+    - endpoints: ["pe-kind-worker2:toswitch1", "leafkind1-sw:kindwrk2sw1"]
     - endpoints: ["pe-kind-control-plane:toswitch2", "leafkind2-sw:kindctrlpl2"]
-    - endpoints: ["pe-kind-worker:toswitch2", "leafkind2-sw:kindworker2"]
+    - endpoints: ["pe-kind-worker:toswitch2", "leafkind2-sw:kindwrk1sw2"]
+    - endpoints: ["pe-kind-worker2:toswitch2", "leafkind2-sw:kindwrk2sw2"]

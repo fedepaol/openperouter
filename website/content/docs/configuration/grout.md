@@ -35,10 +35,10 @@ Grout support is being delivered incrementally. The current implementation cover
 
 - **Underlay** interface setup via grout ports
 - **L3Passthrough** forwarding via grout
+- **L3VNI** (EVPN Layer 3 overlays) via grout TAP devices
 
 The following are **not yet supported** with grout:
 
-- L3VNI (EVPN Layer 3 overlays)
 - L2VNI (EVPN Layer 2 overlays)
 - Hardware acceleration with SR-IOV NICs
 
@@ -113,7 +113,7 @@ helm install openperouter openperouter/openperouter -f values.yaml
 Apply the same CRs as the kernel-based passthrough setup. See the [Passthrough Configuration]({{< ref "passthrough.md" >}}) documentation for full details.
 
 ```yaml
-apiVersion: openpe.openperouter.github.io/v1alpha1
+apiVersion: network.openperouter.io/v1alpha1
 kind: Underlay
 metadata:
   name: underlay
@@ -128,16 +128,16 @@ spec:
     - asn: 64512
       address: 192.168.11.2
 ---
-apiVersion: openpe.openperouter.github.io/v1alpha1
+apiVersion: network.openperouter.io/v1alpha1
 kind: L3Passthrough
 metadata:
   name: passthrough
   namespace: openperouter-system
 spec:
-  hostsession:
+  hostSession:
     asn: 64514
-    hostasn: 64515
-    localcidr:
+    hostASN: 64515
+    localCIDR:
       ipv4: 192.169.10.0/24
 ```
 
