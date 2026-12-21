@@ -14,7 +14,7 @@ publish_release() {
         jq -er 'select(.isDraft == false and .isPrerelease == false) | .url'; then
         return
     fi
-    notes_url=$("$script_dir/wait-for-publication.sh" "$tag" "$tag_commit")
+    notes_url=$(GH_TOKEN=${RELEASE_ACTIONS_TOKEN:-$GH_TOKEN} "$script_dir/wait-for-publication.sh" "$tag" "$tag_commit")
     GH_TOKEN=${RELEASE_FINALIZE_TOKEN:-$GH_TOKEN} gh release create "$tag" --repo "$repository" --verify-tag --title "$tag" --notes "See the [release notes]($notes_url)."
 }
 
