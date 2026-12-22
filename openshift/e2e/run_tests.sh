@@ -22,7 +22,7 @@ GROUT_TEST_ARGS=""
 GROUT_GINKGO_ARGS=""
 if [ "${OPENPEROUTER_DATAPATH:-}" == "grout" ]; then
   GROUT_TEST_ARGS="--groutmode"
-  GROUT_GINKGO_ARGS="--label-filter='grout-support || grout-only'"
+  GROUT_GINKGO_ARGS="--label-filter='grout-support || grout-only || operator-only'"
 fi
 
 CONTAINER_RUNTIME=docker make e2etests \
